@@ -58,7 +58,7 @@ export default function DashboardPage() {
       if (!res.success) setError(res.error ?? 'Investigation failed')
       setElapsed(Math.round((Date.now() - startTimeRef.current) / 100) / 10)
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Connection error — is the Flask backend running?')
+      setError(err instanceof Error ? err.message : 'Connection error — is the backend running?')
     } finally {
       setIsLoading(false)
     }
@@ -315,7 +315,7 @@ export default function DashboardPage() {
                   </div>
                   <p style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6 }}>{error}</p>
                   <p style={{ marginTop: 8, fontSize: 12, color: 'var(--text-muted)' }}>
-                    Make sure the Flask backend is running:{' '}
+                    Make sure the backend is running:{' '}
                     <code style={{ background: 'var(--bg-elevated)', padding: '1px 6px', borderRadius: 4 }}>python app.py</code>
                   </p>
                 </div>
@@ -371,7 +371,7 @@ export default function DashboardPage() {
           borderTop: '1px solid var(--border-subtle)', background: 'var(--bg-surface)', flexShrink: 0,
         }}>
           <p style={{ fontSize: 11, color: 'var(--text-muted)', letterSpacing: '0.04em' }}>
-            AgentDesk &nbsp;·&nbsp; LangGraph + Groq (GPT-OSS 120B) + OpenTelemetry + Flask
+            AgentDesk &nbsp;·&nbsp; LangGraph + Groq (GPT-OSS 120B) + OpenTelemetry + FastAPI
           </p>
         </footer>
       </div>

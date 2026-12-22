@@ -1,8 +1,37 @@
-# Local services. Start: docker compose up -d
-#   PostgreSQL  localhost:5432
-#   Phoenix     http://localhost:6006  (trace viewer)
-# Both ports are only reachable from this computer.
+# The whole app:      docker compose up -d --build     then open http://localhost:8080
+# Only for coding:    docker compose up -d postgres phoenix
+#
+#   Web page + API   http://localhost:8080   (API docs: /docs)
+#   Phoenix          http://localhost:6006   (trace viewer)
+#   PostgreSQL       localhost:5432
+# All ports are only reachable from this computer. Settings come from .env
 services:
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  backend:
+    build: .
+    environment:
+      GROQ_API_KEY: ${GROQ_API_KEY:?Set GROQ_API_KEY in .env}
+      DATABASE_URL: postgresql://agentdesk:${POSTGRES_PASSWORD:-agentdesk}@postgres:5432/agentdesk
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://phoenix:6006
+      OTEL_RESOURCE_ATTRIBUTES: openinference.project.name=agentdesk
+      OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: ${OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT:-false}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-10}
+      RATE_LIMIT_PER_DAY: ${RATE_LIMIT_PER_DAY:-500}
+      BEHIND_PROXY: "true"      # Nginx in the frontend container
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
   postgres:
     image: postgres:17-alpine
     ports:

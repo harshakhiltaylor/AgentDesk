@@ -1,146 +1,177 @@
 """
-app.py — AgentDesk Flask Backend
+app.py — AgentDesk FastAPI backend
+
+  python app.py          http://localhost:5001   (API docs: /docs)
 """
-import json, logging, os, queue, sys, threading
+import asyncio
+import json
+import logging
+import os
+import sys
+from contextlib import asynccontextmanager
+from typing import Annotated
+
 from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
-log = logging.getLogger("werkzeug"); log.setLevel(logging.ERROR)
 logging.basicConfig(level=logging.INFO,
     format="  %(asctime)s.%(msecs)03d  %(levelname)-7s  %(message)s",
     datefmt="%H:%M:%S", stream=sys.stdout)
 
-from flask import Flask, Response, jsonify, request
-from flask_cors import CORS
-from werkzeug.middleware.proxy_fix import ProxyFix
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, StringConstraints
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from agents.graph import run_investigation
 from agents.llm_client import MODELS
 from database import db, repository as repo
 from monitoring.telemetry import configure_exporters
-from security import RateLimiter, admin_only
+from security import BodySizeLimit, RateLimiter, client_address, require_admin
 
-MAX_QUERY_LENGTH = 2000
 SERVER_ERROR = "Something went wrong on our side. Please try again."
 LOCAL_SITES = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173"
 
-TRACE_ENDPOINT = configure_exporters()
-db.setup()
 
-app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
-CORS(app, origins=[o.strip() for o in (os.getenv("ALLOWED_ORIGINS") or LOCAL_SITES).split(",") if o.strip()])
-if os.getenv("BEHIND_PROXY") == "true":
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)   # the visitor's address, not the proxy's
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    trace_endpoint = configure_exporters()
+    await run_in_threadpool(db.setup)
+    _banner(trace_endpoint)
+    yield
+
+
+app = FastAPI(title="AgentDesk", version="3.0.0", lifespan=lifespan)
+app.add_middleware(BodySizeLimit, max_bytes=64 * 1024)
+# Added last, so it runs first and error replies carry the CORS headers too
+app.add_middleware(
+    CORSMiddleware, allow_methods=["GET", "POST"], allow_headers=["Content-Type", "Authorization"],
+    allow_origins=[o.strip() for o in (os.getenv("ALLOWED_ORIGINS") or LOCAL_SITES).split(",") if o.strip()])
 
 per_client = RateLimiter(int(os.getenv("RATE_LIMIT_PER_MINUTE") or 10), 60)
 per_day    = RateLimiter(int(os.getenv("RATE_LIMIT_PER_DAY") or 500), 86_400)
 
 
-def _banner():
+def _banner(trace_endpoint: str | None):
     c="\033[36m"; b="\033[1m"; r="\033[0m"
-    print(flush=True)
-    print(f"  {c}{'━'*60}{r}", flush=True)
+    print(f"\n  {c}{'━'*60}{r}", flush=True)
     print(f"  {c}{b}  🤖  AgentDesk (Agent Days) — LangGraph + Groq + OpenTelemetry{r}", flush=True)
-    print(f"  {c}  Stack    : LangGraph · {MODELS[0]} · PostgreSQL · OpenTelemetry{r}", flush=True)
-    print(f"  {c}  API      : http://localhost:5001{r}", flush=True)
-    print(f"  {c}  Traces   : {TRACE_ENDPOINT or 'off (OTEL_EXPORTER_OTLP_ENDPOINT not set)'}{r}", flush=True)
-    print(f"  {c}{'━'*60}{r}", flush=True)
-    print(flush=True)
+    print(f"  {c}  Stack    : FastAPI · LangGraph · {MODELS[0]} · PostgreSQL{r}", flush=True)
+    print(f"  {c}  Traces   : {trace_endpoint or 'off (OTEL_EXPORTER_OTLP_ENDPOINT not set)'}{r}", flush=True)
+    print(f"  {c}{'━'*60}{r}\n", flush=True)
 
 
-def _read_query():
-    """Validate the request. Returns (arguments, None) or (None, error response)."""
-    body = request.get_json(silent=True)
-    if not isinstance(body, dict):
-        return None, (jsonify({"error": "A JSON object is required"}), 400)
-    fields = {name: body.get(name) or "" for name in ("query", "customer_id", "conversation_id")}
-    if not all(isinstance(v, str) for v in fields.values()):
-        return None, (jsonify({"error": "All fields must be text"}), 400)
-    fields = {name: value.strip() for name, value in fields.items()}
-    if not fields["query"]:
-        return None, (jsonify({"error": "query is required"}), 400)
-    if len(fields["query"]) > MAX_QUERY_LENGTH:
-        return None, (jsonify({"error": f"query is longer than {MAX_QUERY_LENGTH} characters"}), 400)
-    if len(fields["customer_id"]) > 64 or len(fields["conversation_id"]) > 64:
-        return None, (jsonify({"error": "ID is too long"}), 400)
-    if not per_client.allow(request.remote_addr or "unknown") or not per_day.allow():
-        return None, (jsonify({"error": "Too many requests. Please wait and try again."}), 429)
-    return (fields["query"], fields["customer_id"] or None, fields["conversation_id"] or None), None
+# ── Errors: always {"error": "..."} ───────────────────────────
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error(_: Request, e: StarletteHTTPException):
+    return JSONResponse({"error": str(e.detail)}, e.status_code, headers=e.headers)
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_: Request, e: RequestValidationError):
+    first = e.errors()[0]
+    field = ".".join(str(part) for part in first["loc"][1:])
+    return JSONResponse({"error": f"{field}: {first['msg']}" if field else first["msg"]}, 400)
+
+@app.exception_handler(Exception)
+async def unexpected_error(_: Request, __: Exception):
+    return JSONResponse({"error": SERVER_ERROR}, 500)   # the server log has the details
 
 
-@app.route("/api/health")
+# ── Queries ───────────────────────────────────────────────────
+
+Identifier = Annotated[str, StringConstraints(strip_whitespace=True, max_length=64)]
+
+
+class QueryRequest(BaseModel):
+    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    customer_id: Identifier | None = None
+    conversation_id: Identifier | None = None
+
+    def arguments(self) -> tuple[str, str | None, str | None]:
+        return self.query, self.customer_id or None, self.conversation_id or None
+
+
+def _check_limits(request: Request) -> None:
+    if not per_client.allow(client_address(request)) or not per_day.allow():
+        raise HTTPException(429, "Too many requests. Please wait and try again.")
+
+
+@app.get("/api/health")
 def health():
-    return jsonify({"status": "ok", "stack": "LangGraph+Groq+PostgreSQL+OpenTelemetry"})
+    return {"status": "ok", "stack": "FastAPI+LangGraph+Groq+PostgreSQL+OpenTelemetry"}
 
-@app.route("/api/customers")
+@app.get("/api/customers")
 def customers():
-    return jsonify([
-        {"id": c["customer_id"], "name": c["name"], "company": c["company"],
-         "plan": c["plan"], "status": c["account_status"]}
-        for c in repo.list_customers()
-    ])
+    return [{"id": c["customer_id"], "name": c["name"], "company": c["company"],
+             "plan": c["plan"], "status": c["account_status"]}
+            for c in repo.list_customers()]
 
-@app.route("/api/query", methods=["POST"])
-def query():
-    args, error = _read_query()
-    if error:
-        return error
+@app.post("/api/query")
+def query(body: QueryRequest, request: Request):
+    _check_limits(request)
     try:
-        return jsonify({"success": True, **run_investigation(*args)})
+        return {"success": True, **run_investigation(*body.arguments())}
     except Exception:
         logging.exception("Query failed")
-        return jsonify({"success": False, "error": SERVER_ERROR}), 500
+        return JSONResponse({"success": False, "error": SERVER_ERROR}, 500)
 
-@app.route("/api/query/stream", methods=["POST"])
-def query_stream():
+@app.post("/api/query/stream")
+async def query_stream(body: QueryRequest, request: Request):
     """Same as /api/query, as one JSON object per line: steps while it runs, then the result."""
-    args, error = _read_query()
-    if error:
-        return error
-    messages = queue.Queue()
+    _check_limits(request)
+    loop, messages = asyncio.get_running_loop(), asyncio.Queue()
 
-    def work():
+    def send(message: dict | None) -> None:
+        loop.call_soon_threadsafe(messages.put_nowait, message)
+
+    def work() -> None:
         try:
             result = run_investigation(
-                *args, on_step=lambda agent: messages.put({"type": "step", "agent": agent}))
-            messages.put({"type": "result", "data": {"success": True, **result}})
+                *body.arguments(), on_step=lambda agent: send({"type": "step", "agent": agent}))
+            send({"type": "result", "data": {"success": True, **result}})
         except Exception:
             logging.exception("Query failed")
-            messages.put({"type": "error", "error": SERVER_ERROR})
+            send({"type": "error", "error": SERVER_ERROR})
         finally:
-            messages.put(None)
+            send(None)
 
-    def lines():
-        while (message := messages.get()) is not None:
+    async def lines():
+        # The agents are blocking code, so they run in a thread and the server stays responsive
+        running = asyncio.create_task(run_in_threadpool(work))
+        while (message := await messages.get()) is not None:
             yield json.dumps(message, default=str) + "\n"
+        await running
 
-    threading.Thread(target=work, daemon=True).start()
-    return Response(lines(), mimetype="application/x-ndjson",
-                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return StreamingResponse(lines(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
 
 # ── Admin: customer data, so a token is required ──────────────
 
-@app.route("/api/traces")
-@admin_only
+admin = [Depends(require_admin)]
+
+@app.get("/api/traces", dependencies=admin)
 def traces():
-    return jsonify(repo.list_events())
+    return repo.list_events()
 
-@app.route("/api/traces/clear", methods=["POST"])
-@admin_only
+@app.post("/api/traces/clear", dependencies=admin)
 def clear():
-    repo.clear_events(); return jsonify({"cleared": True})
+    repo.clear_events()
+    return {"cleared": True}
 
-@app.route("/api/session/<sid>")
-@admin_only
-def session(sid):
-    return jsonify(repo.list_events(sid))
+@app.get("/api/session/{session_id}", dependencies=admin)
+def session(session_id: str):
+    return repo.list_events(session_id)
 
-@app.route("/api/tickets")
-@admin_only
+@app.get("/api/tickets", dependencies=admin)
 def tickets():
-    return jsonify(repo.list_escalations())
+    return repo.list_escalations()
+
 
 if __name__ == "__main__":
-    _banner()
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 5001)), debug=False, use_reloader=False, threaded=True)
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", 5001)), log_level="warning")

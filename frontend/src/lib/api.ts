@@ -1,6 +1,6 @@
-// Accepts "https://host", "https://host/" or a bare "host"
+// Accepts "https://host", a bare "host", or "/" for the same address as this page
 const rawUrl = (import.meta.env.VITE_API_URL || 'http://localhost:5001').replace(/\/+$/, '')
-export const API_BASE = (/^https?:\/\//.test(rawUrl) ? rawUrl : `https://${rawUrl}`) + '/api'
+export const API_BASE = (!rawUrl || /^https?:\/\//.test(rawUrl) ? rawUrl : `https://${rawUrl}`) + '/api'
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 

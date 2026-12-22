@@ -569,7 +569,7 @@ export default function LandingPage() {
           background: 'rgba(7, 24, 40, 0.4)',
         }}>
           <p style={{ fontSize: 11, color: 'rgba(240,244,255,0.25)', letterSpacing: '0.05em' }}>
-            AgentDesk &nbsp;·&nbsp; LangGraph + Groq (GPT-OSS 120B) + OpenTelemetry + Flask &nbsp;·&nbsp; Harsh Tailor
+            AgentDesk &nbsp;·&nbsp; LangGraph + Groq (GPT-OSS 120B) + OpenTelemetry + FastAPI &nbsp;·&nbsp; Harsh Tailor
           </p>
         </footer>
 

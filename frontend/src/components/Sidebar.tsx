@@ -240,7 +240,7 @@ export default function Sidebar({
               ['LLM', 'GPT-OSS 120B'],
               ['Provider', 'Groq'],
               ['Observability', 'OpenTelemetry'],
-              ['Backend', 'Flask'],
+              ['Backend', 'FastAPI'],
             ].map(([k, v], i, arr) => (
               <div key={k} style={{
                 display: 'flex', justifyContent: 'space-between', alignItems: 'center',

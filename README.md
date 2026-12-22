@@ -95,7 +95,7 @@ This ensures the agent workflows can be audited, debugged, and optimized continu
 ## Tech Stack
 * **LLM Backbone**: GPT-OSS 120B (via Groq)
 * **Agent Framework**: LangGraph
-* **Web Services**: Flask (Backend API), React (Interactive Frontend)
+* **Web Services**: FastAPI (Backend API), React (Interactive Frontend)
 * **Database**: PostgreSQL
 * **Observability**: OpenTelemetry (OTLP), viewed in Arize Phoenix
 * **Testing**: Python `unittest` framework
@@ -104,15 +104,27 @@ This ensures the agent workflows can be audited, debugged, and optimized continu
 
 ## Running Locally
 
+You need Docker and a [Groq API key](https://console.groq.com/keys).
+
 ```bash
 cp .env.example .env              # then add your GROQ_API_KEY
-docker compose up -d              # PostgreSQL and the Phoenix trace viewer
+docker compose up -d --build
+```
+
+* App: http://localhost:8080
+* API docs: http://localhost:8080/docs
+* Traces: http://localhost:6006
+
+The first start creates the tables and loads 25 sample customers. `docker compose down` stops everything and keeps the data.
+
+### For coding, without rebuilding images
+
+```bash
+docker compose up -d postgres phoenix
 pip install -r requirements.txt
 python app.py                     # API on http://localhost:5001
 cd frontend && npm install && npm run dev
 ```
-
-The first start creates the tables and loads 25 sample customers.
 
 ---
 

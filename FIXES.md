@@ -117,11 +117,46 @@ The escalation policy given to the LLM now also covers seat requests above the a
 - Live evals on the final code are **incomplete**. Scenarios 1 to 5 passed with 5 out of 5. Then the Groq daily limit (100 requests per model) ran out, so 6 to 12 were not really tested.
 - An earlier full run, before A11 and A12 were fixed, scored 8 of 12. The four failures (3, 6, 8, 10) were those two bugs. Scenario 3 has passed since; 6, 8 and 10 have offline tests but no live rerun yet.
 
+### FastAPI (2026-12-22)
+
+Flask and Gunicorn are removed. The API runs on FastAPI with Uvicorn.
+
+- The addresses and replies are the same, so the frontend calls did not change.
+- API documentation is generated at `/docs`.
+- Requests are validated with Pydantic. Every error is `{"error": "..."}`.
+- Agents run in threads, so the server keeps answering while queries run.
+- The visitor's address for rate limits cannot be faked with `X-Forwarded-For`.
+- Bodies over 64 KB are refused.
+- Tables are created at server start, not when the file is imported.
+- Files: `app.py`, `security.py`, `requirements.txt`, `render.yaml`, `tests/test_api.py`
+
+Checked: 109 offline tests pass. In a real browser with scripted LLM replies, live steps, follow-ups and Clear work. Five parallel queries finished while `/api/health` still answered in 25 ms. The tests and the server also passed in a clean Linux container with Python 3.13.
+
+### Docker (2026-12-22)
+
+The whole app runs in Docker: `docker compose up -d --build`, then open http://localhost:8080.
+
+| Container | What it does |
+|---|---|
+| `frontend` | Nginx: serves the React page and passes `/api` and `/docs` to the backend |
+| `backend` | FastAPI on Python 3.13, not running as root, waits for the database |
+| `postgres` | The data, kept in a volume |
+| `phoenix` | Trace viewer |
+
+- The page and the API share one address, so no CORS or API address setting is needed.
+- All ports are only open to this computer. The backend has no port of its own.
+- `.env` is never copied into an image.
+- Render builds the backend from the same `Dockerfile`. The frontend stays a static site there, which needs no server.
+- CI builds both images and checks that they answer.
+
+Checked: all four containers start healthy. The page, API, docs and live progress work through Nginx in a real browser. Traces stay closed without a token. Data survives `docker compose down` and `up`. A live question ran out of Groq quota partway and was passed to a person, as designed, so a complete live answer has not been seen in Docker yet.
+
 ## Still open
 
 - [ ] Rerun the live evals when the Groq limit has reset: `python -m evals.runner --ids 6,7,8,9,10,11,12`
 - [ ] Groq free tier: one question needs about 6 to 10 LLM calls, so 100 requests a day per model allows only about 20 questions a day over both models. Real use needs a paid Groq plan.
 - [ ] No user login. Anyone who can open the site can query any customer. Needed before real customer data is used.
+- [ ] No database backups and no migration tool. Startup creates missing tables but cannot change existing ones.
 - [ ] Not deployed. `render.yaml` has not been tested on Render itself, and the CI workflows have not run on GitHub.
 
 ### Ideas, not started
