@@ -36,6 +36,7 @@ from langgraph.graph import StateGraph, START, END
 
 from database import repository as repo
 from memory.graph_state import SupportState
+from agents.llm_client import failure_causes
 from agents.nodes import (
     orchestrator_node, account_node, feature_node,
     contract_node, escalation_node, synthesis_node,
@@ -213,6 +214,8 @@ def _run(session_id: str, query: str, customer_id: str | None, conversation_id: 
         "failed_agents":    [],
     }
 
+    causes = []
+    failure_causes.set(causes)
     final_state = support_graph.invoke(initial_state)
 
     # A stopped query is not remembered, so it cannot influence later answers
@@ -243,5 +246,6 @@ def _run(session_id: str, query: str, customer_id: str | None, conversation_id: 
         "findings":          final_state.get("findings", []),
         "decisions":         final_state.get("decisions", []),
         "failed_agents":     list(dict.fromkeys(final_state.get("failed_agents", []))),
+        "failure_causes":    causes,
         "elapsed_s":         round(elapsed, 2),
     }

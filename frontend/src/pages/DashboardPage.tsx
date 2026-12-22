@@ -1,380 +1,137 @@
-import { useState, useRef } from 'react'
-import { useNavigate } from 'react-router-dom'
-import {
-  ArrowLeft, MessageSquare, Send, Loader2, Bot,
-  Info, AlertCircle, Zap, Tag, X,
-} from 'lucide-react'
-import Sidebar from '../components/Sidebar'
-import InvestigationProgress from '../components/InvestigationProgress'
-import ResultsPanel from '../components/ResultsPanel'
-import KnowledgeBasePanel from '../components/KnowledgeBasePanel'
-import { Customer, InvestigationResult, streamQuery } from '../lib/api'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { ArrowUp } from 'lucide-react'
+import InvestigationProgress from '@/components/InvestigationProgress'
+import KnowledgeBasePanel from '@/components/KnowledgeBasePanel'
+import ResultsPanel from '@/components/ResultsPanel'
+import Sidebar from '@/components/Sidebar'
+import Logo from '@/components/site/Logo'
+import { getHealth, streamQuery, type Customer, type InvestigationResult } from '@/lib/api'
+import { cn } from '@/lib/utils'
+
+const VIEWS = [{ path: '/app', label: 'Console' }, { path: '/app/docs', label: 'Docs' }]
+const MAX_LENGTH = 2000   // the API refuses longer questions
 
 export default function DashboardPage() {
   const navigate = useNavigate()
-
-  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null)
-  const [selectedScenario, setSelectedScenario] = useState<string | null>(null)
+  const onDocs = useLocation().pathname.replace(/\/$/, '') === '/app/docs'
+  const [online, setOnline] = useState<boolean | null>(null)
+  const [customer, setCustomer] = useState<Customer | null>(null)
   const [query, setQuery] = useState('')
-  const [activeView, setActiveView] = useState<'console' | 'knowledge'>('console')
-  const [isLoading, setIsLoading] = useState(false)
   const [steps, setSteps] = useState<string[]>([])
+  const [isLoading, setIsLoading] = useState(false)
   const [conversationId, setConversationId] = useState<string | null>(null)
-  const [elapsed, setElapsed] = useState(0)
   const [result, setResult] = useState<InvestigationResult | null>(null)
+  const [elapsed, setElapsed] = useState(0)
   const [error, setError] = useState<string | null>(null)
-  const [charCount, setCharCount] = useState(0)
+  const input = useRef<HTMLTextAreaElement>(null)
 
-  const startTimeRef = useRef<number>(0)
+  useEffect(() => { getHealth().then(() => setOnline(true)).catch(() => setOnline(false)) }, [])
 
-  const handleSelectScenario = (key: string | null, q: string) => {
-    setSelectedScenario(key)
+  /** Starts a new conversation, with a question ready to send. */
+  const reset = (nextQuery = '', nextCustomer = customer) => {
+    setQuery(nextQuery)
+    setCustomer(nextCustomer)
     setConversationId(null)
-    setQuery(q)
-    setCharCount(q.length)
+    setSteps([])
     setResult(null)
     setError(null)
+    navigate('/app')
+    input.current?.focus()
   }
 
-  // A new customer means a new conversation
-  const handleSelectCustomer = (customer: Customer | null) => {
-    setSelectedCustomer(customer)
-    setConversationId(null)
-  }
-
-  const handleInvestigate = async () => {
-    if (!query.trim() || isLoading) return
+  const canSend = !isLoading && query.trim().length > 0
+  const investigate = async () => {
+    if (!canSend) return
+    const started = Date.now()
     setIsLoading(true)
     setSteps([])
     setResult(null)
     setError(null)
-    startTimeRef.current = Date.now()
-
     try {
-      const res = await streamQuery(query, selectedCustomer?.id ?? null, conversationId,
-        agent => setSteps(s => [...s, agent]))
+      const res = await streamQuery(query, customer?.id ?? null, conversationId, agent => setSteps(s => [...s, agent]))
+      if (!res.success) throw new Error(res.error ?? 'The question could not be answered. Please try again.')
+      setElapsed(Math.round((Date.now() - started) / 100) / 10)
       setResult(res)
       setConversationId(res.conversation_id ?? null)
-      if (!res.success) setError(res.error ?? 'Investigation failed')
-      setElapsed(Math.round((Date.now() - startTimeRef.current) / 100) / 10)
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Connection error — is the backend running?')
+      setOnline(true)
+    } catch (err) {
+      const offline = err instanceof TypeError   // fetch could not reach the server
+      if (offline) setOnline(false)
+      setError(offline ? 'The backend cannot be reached. Start it, then send the question again.'
+        : err instanceof Error ? err.message : 'Something went wrong. Please try again.')
     } finally {
       setIsLoading(false)
     }
   }
 
-  const canInvestigate = !isLoading && query.trim().length > 0
-  const canClear = !isLoading && (query.trim().length > 0 || !!result || !!error)
-
-  const handleClear = () => {
-    setQuery('')
-    setCharCount(0)
-    setResult(null)
-    setError(null)
-    setSelectedScenario(null)
-    setSteps([])
-    setConversationId(null)
-  }
-
-  const handleAskQuestion = (q: string) => {
-    setQuery(q)
-    setCharCount(q.length)
-    setResult(null)
-    setError(null)
-    setSelectedScenario(null)
-    setConversationId(null)
-    setActiveView('console')
-  }
+  const started = isLoading || steps.length > 0
 
   return (
-    <div style={{ display: 'flex', height: '100vh', overflow: 'hidden', background: 'var(--bg-base)' }}>
-      <Sidebar
-        selectedCustomer={selectedCustomer}
-        onSelectCustomer={handleSelectCustomer}
-        selectedScenario={selectedScenario}
-        onSelectScenario={handleSelectScenario}
-        activeView={activeView}
-        onSelectView={setActiveView}
-      />
+    <div className="min-h-screen">
+      <header className="sticky top-0 z-20 border-b border-line bg-paper/90 backdrop-blur-md">
+        <div className="mx-auto grid h-[72px] max-w-[1480px] grid-cols-[1fr_auto] items-center gap-4 px-5 md:grid-cols-[1fr_auto_1fr] lg:px-8">
+          <Logo />
+          <nav aria-label="Console" className="flex rounded-full p-1 shadow-[inset_0_0_0_1px_var(--color-line)]">
+            {VIEWS.map(v => (
+              <Link key={v.path} to={v.path} aria-current={onDocs === (v.path === '/app/docs') ? 'page' : undefined}
+                className={cn('rounded-full px-4 py-1.5 text-[14px] font-medium transition-colors', onDocs === (v.path === '/app/docs') ? 'bg-ink text-white' : 'hover:bg-wash')}>{v.label}</Link>
+            ))}
+          </nav>
+          <p role="status" className="hidden items-center gap-2 justify-self-end text-[14px] text-mute md:flex">
+            <span className={cn('size-2 rounded-full', online === null ? 'bg-line' : online ? 'bg-ok' : 'bg-bad')} />
+            {online === null ? 'Connecting' : online ? 'Backend online' : 'Backend offline'}
+          </p>
+        </div>
+      </header>
 
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-
-        {/* ── Top bar ─────────────────────────────────────── */}
-        <header style={{
-          height: 60, display: 'flex', alignItems: 'center',
-          justifyContent: 'space-between', padding: '0 32px',
-          borderBottom: '1px solid var(--border-subtle)',
-          background: 'var(--bg-surface)', flexShrink: 0,
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-            <h1
-              onClick={() => navigate('/app')}
-              style={{
-                fontFamily: 'var(--font-display)', fontSize: 20,
-                fontWeight: 400, color: 'var(--text-primary)', letterSpacing: '-0.3px',
-                cursor: 'pointer', transition: 'opacity 0.15s',
-              }}
-              onMouseEnter={e => (e.currentTarget.style.opacity = '0.75')}
-              onMouseLeave={e => (e.currentTarget.style.opacity = '1')}
-              title="Investigation Console"
-            >
-              Investigation Console
-            </h1>
-            <div style={{ width: 1, height: 18, background: 'var(--border-subtle)' }} />
-            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-              LangGraph · Groq GPT-OSS 120B · OpenTelemetry
-            </span>
+      {onDocs ? (
+        <main className="px-5 py-14 lg:px-8"><KnowledgeBasePanel onAskQuestion={q => reset(q)} /></main>
+      ) : (
+        <div className="mx-auto grid max-w-[1480px] gap-x-12 gap-y-10 px-5 py-10 lg:grid-cols-[270px_minmax(0,1fr)] lg:px-8">
+          <div className="lg:sticky lg:top-[112px] lg:self-start">
+            <Sidebar customer={customer} query={query} disabled={isLoading}
+              onSelectCustomer={c => reset(query, c)} onSelectScenario={(s, c) => reset(s.query, c)} />
           </div>
 
-          <button
-            onClick={() => navigate('/')}
-            style={{
-              display: 'flex', alignItems: 'center', gap: 7,
-              padding: '7px 16px', borderRadius: 8, fontSize: 12,
-              background: 'var(--bg-elevated)',
-              border: '1px solid var(--border-subtle)',
-              color: 'var(--text-muted)', cursor: 'pointer',
-              transition: 'all 0.2s', fontFamily: 'var(--font-body)',
-            }}
-            onMouseEnter={e => { e.currentTarget.style.color = 'var(--text-primary)'; e.currentTarget.style.borderColor = 'var(--border-default)' }}
-            onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-muted)'; e.currentTarget.style.borderColor = 'var(--border-subtle)' }}
-          >
-            <ArrowLeft size={13} strokeWidth={2} />
-            Home
-          </button>
-        </header>
+          <main className="min-w-0 max-lg:order-first">
+            {!started && !error && <h1 className="display mb-8 mt-2 text-[clamp(42px,5.4vw,72px)]">What did they ask?</h1>}
 
-        {/* ── Scrollable content ───────────────────────────── */}
-        <div style={{ flex: 1, overflowY: 'auto', padding: '28px 32px', display: 'flex', flexDirection: 'column', gap: 20 }}>
-
-          {activeView === 'knowledge' ? (
-            <KnowledgeBasePanel onAskQuestion={handleAskQuestion} />
-          ) : (
-            <>
-              {/* ── Query Panel ─────────────────────────────────── */}
-              <div style={{
-                borderRadius: 20, background: 'var(--bg-surface)',
-                border: '1px solid var(--border-subtle)', padding: '24px 24px 20px',
-              }}>
-                {/* Label row */}
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <MessageSquare size={14} color="var(--text-secondary)" strokeWidth={2} />
-                    <span style={{
-                      fontSize: 11, fontWeight: 600, letterSpacing: '0.1em',
-                      textTransform: 'uppercase', color: 'var(--text-secondary)',
-                    }}>Customer Query</span>
-                  </div>
-                  {selectedCustomer && (
-                    <div style={{
-                      display: 'flex', alignItems: 'center', gap: 6,
-                      padding: '4px 10px', borderRadius: 999,
-                      background: selectedCustomer.status === 'active' ? 'var(--success-soft)' : 'var(--danger-soft)',
-                      border: `1px solid ${selectedCustomer.status === 'active' ? 'rgba(52,211,153,0.2)' : 'rgba(248,113,113,0.2)'}`,
-                      fontSize: 11, color: selectedCustomer.status === 'active' ? 'var(--success)' : 'var(--danger)',
-                    }}>
-                      <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'currentColor' }} />
-                      {selectedCustomer.name} · {selectedCustomer.plan.toUpperCase()}
-                    </div>
+            <form onSubmit={e => { e.preventDefault(); investigate() }}
+              className="rounded-[24px] bg-sheet p-3 shadow-[0_0_0_1px_var(--color-line),0_30px_50px_-40px_rgb(40_35_25/.35)] focus-within:shadow-[0_0_0_2px_var(--color-ink)]">
+              <label htmlFor="query" className="sr-only">Customer question</label>
+              <textarea id="query" ref={input} rows={4} maxLength={MAX_LENGTH} value={query} onChange={e => setQuery(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) investigate() }}
+                placeholder={conversationId ? 'Ask a follow-up' : "Paste the customer's question, or pick an example"}
+                aria-describedby="query-help"
+                className="block w-full resize-none bg-transparent px-3 py-2.5 text-[17px] leading-relaxed outline-none placeholder:text-mute" />
+              <div className="flex flex-wrap items-center justify-between gap-3 pl-3">
+                <p id="query-help" className="text-[14px] text-mute">
+                  {conversationId ? 'Follow-up: it remembers this conversation.' : customer ? `Asking as ${customer.name}` : 'Pick a customer to check their account'}
+                </p>
+                <div className="ml-auto flex gap-2">
+                  {!isLoading && (query || result || error) && (
+                    <button type="button" onClick={() => reset()} className="h-11 rounded-full px-5 text-[15px] font-medium hover:bg-wash">Clear</button>
                   )}
-                </div>
-
-                {/* Textarea */}
-                <div style={{ position: 'relative' }}>
-                  <textarea
-                    value={query}
-                    onChange={e => { setQuery(e.target.value); setCharCount(e.target.value.length) }}
-                    onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && canInvestigate) handleInvestigate() }}
-                    placeholder="Type a support query here, or pick a preset scenario from the sidebar…"
-                    style={{
-                      width: '100%', height: 120, resize: 'none',
-                      borderRadius: 12, padding: '14px 16px',
-                      background: 'var(--bg-elevated)',
-                      border: '1px solid var(--border-subtle)',
-                      color: 'var(--text-primary)',
-                      fontSize: 14, lineHeight: 1.65,
-                      fontFamily: 'var(--font-body)',
-                      outline: 'none', transition: 'border-color 0.2s, box-shadow 0.2s',
-                    }}
-                    onFocus={e => {
-                      e.currentTarget.style.borderColor = 'rgba(59,130,246,0.45)'
-                      e.currentTarget.style.boxShadow = '0 0 0 3px rgba(59,130,246,0.08)'
-                    }}
-                    onBlur={e => {
-                      e.currentTarget.style.borderColor = 'var(--border-subtle)'
-                      e.currentTarget.style.boxShadow = 'none'
-                    }}
-                  />
-                  {charCount > 0 && (
-                    <span style={{
-                      position: 'absolute', bottom: 10, right: 14,
-                      fontSize: 10, color: 'var(--text-muted)',
-                    }}>{charCount}</span>
-                  )}
-                </div>
-
-                {/* Action row */}
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 14 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-
-                    {/* Clear button — leftmost */}
-                    {canClear && (
-                      <button
-                        onClick={handleClear}
-                        style={{
-                          display: 'flex', alignItems: 'center', gap: 7,
-                          padding: '10px 18px', borderRadius: 10, fontSize: 13, fontWeight: 500,
-                          background: 'var(--bg-elevated)',
-                          color: 'var(--text-secondary)',
-                          border: '1px solid var(--border-subtle)',
-                          cursor: 'pointer', transition: 'all 0.2s',
-                          fontFamily: 'var(--font-body)',
-                        }}
-                        onMouseEnter={e => {
-                          e.currentTarget.style.borderColor = 'var(--border-default)'
-                          e.currentTarget.style.color = 'var(--text-primary)'
-                        }}
-                        onMouseLeave={e => {
-                          e.currentTarget.style.borderColor = 'var(--border-subtle)'
-                          e.currentTarget.style.color = 'var(--text-secondary)'
-                        }}
-                        title="Clear query and results"
-                      >
-                        Clear
-                      </button>
-                    )}
-                    <button
-                      onClick={handleInvestigate}
-                      disabled={!canInvestigate}
-                      style={{
-                        display: 'flex', alignItems: 'center', gap: 8,
-                        padding: '10px 22px', borderRadius: 10, fontSize: 13, fontWeight: 600,
-                        background: canInvestigate ? 'linear-gradient(135deg, #3b82f6, #1d4ed8)' : 'var(--bg-elevated)',
-                        color: canInvestigate ? '#fff' : 'var(--text-muted)',
-                        border: 'none',
-                        cursor: canInvestigate ? 'pointer' : 'not-allowed',
-                        transition: 'all 0.2s',
-                        boxShadow: canInvestigate ? '0 4px 16px rgba(59,130,246,0.35)' : 'none',
-                        fontFamily: 'var(--font-body)',
-                      }}
-                      onMouseEnter={e => canInvestigate && (e.currentTarget.style.transform = 'translateY(-1px)')}
-                      onMouseLeave={e => (e.currentTarget.style.transform = 'translateY(0)')}
-                    >
-                      {isLoading
-                        ? <><Loader2 size={14} style={{ animation: 'spin 1s linear infinite' }} /> Investigating…</>
-                        : <><Send size={14} strokeWidth={2} /> Investigate</>
-                      }
-                    </button>
-                    {canInvestigate && !isLoading && (
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <Zap size={10} /> ⌘↵ to run
-                      </span>
-                    )}
-                    {conversationId && !isLoading && (
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        Follow-up: earlier messages are remembered. Clear starts over.
-                      </span>
-                    )}
-                  </div>
-
-                  {!selectedCustomer && (
-                    <div
-                      className="with-tooltip"
-                      style={{
-                        display: 'flex', alignItems: 'center', gap: 6,
-                        padding: '6px 10px', borderRadius: 8,
-                        background: 'rgba(251,191,36,0.06)',
-                        border: '1px solid rgba(251,191,36,0.18)',
-                        fontSize: 11, color: 'var(--warning)', cursor: 'default',
-                      }}
-                    >
-                      <Info size={12} strokeWidth={2} />
-                      No customer
-                      <span className="tooltip-text">
-                        Select a customer in the sidebar for full account, billing & contract investigation
-                      </span>
-                    </div>
-                  )}
+                  <button type="submit" disabled={!canSend} className="flex h-11 items-center gap-2 rounded-full bg-ink px-5 text-[15px] font-medium text-white hover:bg-black disabled:bg-wash disabled:text-mute">
+                    {isLoading ? 'Investigating' : <>Investigate<ArrowUp size={16} /></>}
+                  </button>
                 </div>
               </div>
+            </form>
 
-              {/* ── Progress ─────────────────────────────────────── */}
-              <InvestigationProgress isLoading={isLoading} steps={steps} />
+            {error && <p role="alert" className="mt-5 rounded-2xl bg-[#fbe9e7] px-5 py-4 text-[15.5px] text-bad">{error}</p>}
 
-              {/* ── Error ───────────────────────────────────────── */}
-              {error && !isLoading && (
-                <div style={{
-                  borderRadius: 16, padding: '18px 20px',
-                  background: 'var(--danger-soft)',
-                  border: '1px solid rgba(248,113,113,0.2)',
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-                    <AlertCircle size={15} color="var(--danger)" strokeWidth={2} />
-                    <p style={{ fontWeight: 600, color: 'var(--danger)', fontSize: 14 }}>Error</p>
-                  </div>
-                  <p style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6 }}>{error}</p>
-                  <p style={{ marginTop: 8, fontSize: 12, color: 'var(--text-muted)' }}>
-                    Make sure the backend is running:{' '}
-                    <code style={{ background: 'var(--bg-elevated)', padding: '1px 6px', borderRadius: 4 }}>python app.py</code>
-                  </p>
-                </div>
-              )}
-
-              {/* ── Results ─────────────────────────────────────── */}
-              {result && result.success && !isLoading && (
-                <ResultsPanel data={result} elapsed={elapsed} />
-              )}
-
-              {/* ── Empty state ─────────────────────────────────── */}
-              {!result && !isLoading && !error && (
-                <div style={{
-                  flex: 1, display: 'flex', flexDirection: 'column',
-                  alignItems: 'center', justifyContent: 'center',
-                  minHeight: 320, textAlign: 'center', gap: 16,
-                }}>
-                  <div style={{
-                    width: 72, height: 72, borderRadius: 20,
-                    background: 'var(--bg-surface)',
-                    border: '1px solid var(--border-subtle)',
-                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  }}>
-                    <Zap size={34} color="var(--accent)" fill="var(--accent-soft)" strokeWidth={1.5} />
-                  </div>
-                  <div>
-                    <p style={{ fontFamily: 'var(--font-display)', fontSize: 22, color: 'var(--text-primary)', marginBottom: 8 }}>
-                      Ready to investigate
-                    </p>
-                    <p style={{ fontSize: 14, color: 'var(--text-muted)', maxWidth: 380, lineHeight: 1.65 }}>
-                      Select a scenario from the sidebar or type a custom query above, then click Investigate.
-                    </p>
-                  </div>
-                  <div style={{ display: 'flex', gap: 8, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' }}>
-                    {['Account disputes', 'SLA violations', 'API conflicts', 'Seat overages'].map(tag => (
-                      <span key={tag} className="agent-badge" style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11 }}>
-                        <Tag size={10} strokeWidth={2} />
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-
-          <div style={{ height: 20 }} />
+            {started && (
+              <div className="mt-8 grid gap-x-10 gap-y-9 xl:grid-cols-[minmax(0,1fr)_270px]">
+                <div className="min-w-0 xl:col-start-2 xl:row-start-1"><InvestigationProgress isLoading={isLoading} steps={steps} /></div>
+                <div className="min-w-0 max-xl:order-first xl:col-start-1 xl:row-start-1">{result ? <ResultsPanel data={result} elapsed={elapsed} />
+                  : isLoading && <p className="hidden min-h-[260px] place-items-center rounded-[24px] border border-dashed border-line text-[15px] text-mute xl:grid">The reply will appear here</p>}</div>
+              </div>
+            )}
+          </main>
         </div>
-
-        {/* ── Footer ──────────────────────────────────────── */}
-        <footer style={{
-          height: 40, display: 'flex', alignItems: 'center', justifyContent: 'center',
-          borderTop: '1px solid var(--border-subtle)', background: 'var(--bg-surface)', flexShrink: 0,
-        }}>
-          <p style={{ fontSize: 11, color: 'var(--text-muted)', letterSpacing: '0.04em' }}>
-            AgentDesk &nbsp;·&nbsp; LangGraph + Groq (GPT-OSS 120B) + OpenTelemetry + FastAPI
-          </p>
-        </footer>
-      </div>
+      )}
     </div>
   )
 }

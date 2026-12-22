@@ -63,6 +63,7 @@ class GuardrailEngine:
             }
         except Exception as e:
             logger.error(f"Guardrail check failed: {e}. Query will not be processed.")
+            llm_client.note_failure(e)
             # Fail closed: an unchecked query must not reach the agents
             return {
                 "available": False,

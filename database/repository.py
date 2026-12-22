@@ -59,6 +59,10 @@ def get_feature_matrix() -> dict[str, dict]:
             for r in query("SELECT * FROM plans")}
 
 
+def list_feature_docs() -> list[dict]:
+    return query("SELECT feature, name, description, setup, plans, note FROM feature_docs ORDER BY name")
+
+
 def get_feature_doc(feature: str) -> dict | None:
     return _one(query("SELECT name, description, setup, plans, note FROM feature_docs "
                       "WHERE feature = %s", (feature,)))

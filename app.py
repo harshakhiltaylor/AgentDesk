@@ -110,6 +110,11 @@ def customers():
              "plan": c["plan"], "status": c["account_status"]}
             for c in repo.list_customers()]
 
+@app.get("/api/knowledge")
+def knowledge():
+    """The plan rules and feature docs that the agents read, for the Docs page."""
+    return {"plans": repo.get_feature_matrix(), "features": repo.list_feature_docs()}
+
 @app.post("/api/query")
 def query(body: QueryRequest, request: Request):
     _check_limits(request)

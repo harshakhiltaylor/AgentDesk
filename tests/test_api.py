@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 import app as app_module
 from security import RateLimiter
+from tools.feature_tools import FeatureTools
 
 RESULT = {"session_id": "SIQ-1", "response": "hi"}
 
@@ -127,6 +128,15 @@ class TestPublicData(ApiTestCase):
         rows = self.client.get("/api/customers").json()
         self.assertEqual(len(rows), 25)
         self.assertEqual(set(rows[0]), {"id", "name", "company", "plan", "status"})
+
+    def test_docs_are_the_ones_the_agents_read(self):
+        docs = self.client.get("/api/knowledge").json()
+        self.assertEqual(docs["plans"], FeatureTools().get_feature_matrix().data)
+        by_id = {f["feature"]: f for f in docs["features"]}
+        self.assertEqual(set(by_id), {"dark_mode", "api_access", "advanced_analytics", "sso", "webhooks"})
+        for feature, doc in by_id.items():
+            read_by_agent = FeatureTools().get_feature_documentation(feature).data
+            self.assertEqual({k: v for k, v in doc.items() if k != "feature"}, read_by_agent)
 
     def test_only_known_sites_may_call_the_api(self):
         for origin, allowed in (("http://localhost:5173", True), ("https://evil.example", False)):

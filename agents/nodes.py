@@ -22,7 +22,7 @@ from datetime import datetime, timedelta
 from pydantic import BaseModel
 
 from memory.graph_state import SupportState
-from agents.llm_client import chat
+from agents.llm_client import chat, note_failure
 from agents.schemas import ContractReply, EscalationReply, RouterReply, SpecialistReply
 from database import repository as repo
 from tools.account_tools    import AccountTools
@@ -69,6 +69,7 @@ def _ask(agent: str, schema: type[BaseModel], system: str, user: str, **kwargs) 
         return schema.model_validate(_parse_json(raw)).model_dump(), True
     except Exception as e:
         logger.error(f"[{agent}] LLM call failed or reply was invalid: {e}")
+        note_failure(e)
         return {}, False
 
 
@@ -893,8 +894,11 @@ def synthesis_node(state: SupportState) -> dict:
     try:
         raw, *_ = chat(SYNTHESIS_SYSTEM, user_msg, max_tokens=800)
         response = _clean_reply(raw or "", state.get("customer_name"), ticket)
+        if not response:
+            raise ValueError("the reply was empty")
     except Exception as e:
         logger.error(f"[synthesis] LLM call failed: {e}")
+        note_failure(e)
     ok = bool(response)
     if not ok:
         response = (

@@ -151,6 +151,18 @@ The whole app runs in Docker: `docker compose up -d --build`, then open http://l
 
 Checked: all four containers start healthy. The page, API, docs and live progress work through Nginx in a real browser. Traces stay closed without a token. Data survives `docker compose down` and `up`. A live question ran out of Groq quota partway and was passed to a person, as designed, so a complete live answer has not been seen in Docker yet.
 
+## New frontend
+
+The site and the console were redesigned around one idea: each agent has its own colour and hand-drawn icon (`frontend/src/assets/agents`), used in the hero, the site and the live steps.
+
+- The hero is in `frontend/src/components/ui/orbit-cards-hero.tsx`. Fonts and pictures are served by the site itself, so no font request goes to Google.
+- The old contact form said "Message Sent Successfully!" and sent nothing. It now opens the visitor's mail app with the message filled in.
+- The three example cases on the site use questions and reply excerpts from `results/eval_report.json`.
+- The console shows the reply first. When an agent could not finish, it says why (for example "The daily Groq limit is used up") and what to do.
+- Docs are at `/app/docs`, with search and ready-made questions. Feature docs and plan limits come from `GET /api/knowledge`, the same database rows the agents read.
+- Works on phones. Motion can be paused, and stays off when the system asks for reduced motion.
+- `portrait.webp`, `mountain.webp`, `moon.webp` and `sky.webp` came with the design from 21st.dev. Confirm their licence before commercial use.
+
 ## Still open
 
 - [ ] Rerun the live evals when the Groq limit has reset: `python -m evals.runner --ids 6,7,8,9,10,11,12`

@@ -5,10 +5,13 @@ Groq client wrapper with multi-model fallback chain for high resiliency.
 Uses OpenAI-compatible SDK endpoint.
 """
 import os, time
+from contextvars import ContextVar
 from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env"))
 
-from openai import OpenAI
+from openai import (
+    APIConnectionError, APIStatusError, AuthenticationError, OpenAI, PermissionDeniedError, RateLimitError,
+)
 
 import monitoring.tracer as T
 
@@ -29,6 +32,32 @@ MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
 
 # Longest wait when every model is rate limited, in seconds
 MAX_WAIT = 20
+
+
+# Causes of failed LLM calls in the current run. run_investigation() sets a new list for each run.
+failure_causes: ContextVar[list | None] = ContextVar("failure_causes", default=None)
+
+
+def failure_cause(error: Exception) -> str:
+    """A code for the user interface. The error text itself holds account details, so it stays in the log."""
+    text = str(error).lower()
+    if isinstance(error, RateLimitError):
+        return "daily_limit" if "per day" in text else "rate_limit"
+    if isinstance(error, (AuthenticationError, PermissionDeniedError)):
+        return "bad_key"
+    if isinstance(error, APIConnectionError):   # includes timeouts
+        return "unreachable"
+    if isinstance(error, APIStatusError) and error.status_code >= 500:
+        return "provider_down"
+    if isinstance(error, ValueError) or "json_validate_failed" in text:
+        return "bad_reply"
+    return "other"
+
+
+def note_failure(error: Exception) -> None:
+    causes, cause = failure_causes.get(), failure_cause(error)
+    if causes is not None and cause not in causes:
+        causes.append(cause)
 
 
 def _retry_after(error: Exception) -> float:

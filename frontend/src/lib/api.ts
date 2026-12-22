@@ -54,6 +54,8 @@ export interface InvestigationResult {
   conflicts?: Conflict[]
   findings?: Finding[]
   decisions?: Decision[]
+  failed_agents?: string[]
+  failure_causes?: string[]
   error?: string
 }
 
@@ -68,6 +70,32 @@ export async function getHealth(): Promise<{ status: string; stack: string }> {
 export async function getCustomers(): Promise<Customer[]> {
   const res = await fetch(`${API_BASE}/customers`, { signal: AbortSignal.timeout(6000) })
   if (!res.ok) throw new Error(`Failed to fetch customers: ${res.status}`)
+  return res.json()
+}
+
+export interface PlanRules {
+  api_rate_limit: number | null
+  seats_limit: number | null
+  [feature: string]: boolean | number | null
+}
+
+export interface FeatureDoc {
+  feature: string
+  name: string
+  description: string
+  setup: string
+  plans: string[]
+  note: string | null
+}
+
+export interface Knowledge {
+  plans: Record<string, PlanRules>
+  features: FeatureDoc[]
+}
+
+export async function getKnowledge(): Promise<Knowledge> {
+  const res = await fetch(`${API_BASE}/knowledge`, { signal: AbortSignal.timeout(6000) })
+  if (!res.ok) throw new Error(`Failed to fetch docs: ${res.status}`)
   return res.json()
 }
 
