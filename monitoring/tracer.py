@@ -1,15 +1,29 @@
 """
 tracer.py
 ---------
-Langfuse v3 — correct API usage.
+The one tracing layer. Every call does up to three things:
+  1. OpenTelemetry spans:  investigation > invoke_agent > chat / execute_tool
+  2. A coloured terminal line
+  3. A row in the trace_events table behind /api/traces
 
-start_as_current_observation() takes ONLY: name (and optionally input/output)
-Type (SPAN vs GENERATION) and metadata are set via:
-  update_current_span()       for spans
-  update_current_generation() for LLM calls
+Span names and gen_ai.* attributes follow the OpenTelemetry GenAI conventions.
+Exporters are set up in telemetry.py.
 """
+import functools
+import json
+import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
-from typing import Optional, Dict, Any, List
+from typing import Callable, Dict, List, Optional
+
+from opentelemetry import trace
+from opentelemetry.trace import SpanKind, StatusCode
+
+from database import repository as repo
+from monitoring.telemetry import capture_content, otel_tracer
+
+logger = logging.getLogger("agentdesk.tracer")
 
 # ── ANSI colors ───────────────────────────────────────────────
 R="\033[0m"; BOLD="\033[1m"; DIM="\033[2m"
@@ -17,152 +31,97 @@ RED="\033[31m"; GREEN="\033[32m"; YELLOW="\033[33m"
 BLUE="\033[34m"; MAGENTA="\033[35m"; CYAN="\033[36m"
 WHITE="\033[37m"; BG_RED="\033[41m"
 
-# ── In-memory event log ───────────────────────────────────────
-_events: List[Dict] = []
+# ── (session_id, agent) for the code running right now ────────
+_current: ContextVar[tuple] = ContextVar("agentdesk_current", default=("", "System"))
 
-# ── Open context managers per session/agent ───────────────────
-_root_cms:  Dict[str, Any] = {}
-_agent_cms: Dict[str, Any] = {}
+# Called with the agent name each time an agent starts, for live progress
+_on_step: ContextVar[Optional[Callable]] = ContextVar("agentdesk_on_step", default=None)
 
 
 # ─────────────────────────────────────────────────────────────
-# LANGFUSE HELPERS
+# SPANS
 # ─────────────────────────────────────────────────────────────
 
-def _lf_enabled() -> bool:
+@contextmanager
+def investigation(session_id: str, query: str, customer_id: Optional[str],
+                  on_step: Optional[Callable] = None):
+    """Root span for one run. Always closed, and marked as an error if the run raises."""
+    token = _current.set((session_id, "System"))
+    step_token = _on_step.set(on_step)
+    attributes = {"session.id": session_id, "agentdesk.query": query, "input.value": query}
+    if customer_id:
+        attributes["user.id"] = customer_id
     try:
-        from monitoring.langfuse_setup import LANGFUSE_ENABLED
-        return bool(LANGFUSE_ENABLED)
-    except Exception:
-        return False
-
-
-def _lf():
-    try:
-        from monitoring.langfuse_setup import get_langfuse
-        return get_langfuse()
-    except Exception:
-        return None
-
-
-def _lf_open_root(session_id: str, query: str, customer_id: Optional[str]):
-    client = _lf()
-    if not client:
-        return
-    try:
-        cm = client.start_as_current_observation(name="agentdesk.investigation")
-        cm.__enter__()
-        _root_cms[session_id] = cm
-        try:
-            client.update_current_span(
-                input={"query": query, "customer_id": customer_id},
-                metadata={"session_id": session_id},
-            )
-        except Exception:
-            pass
-    except Exception as e:
-        _warn(f"Langfuse root open failed: {e}")
-
-
-def _lf_close_root(session_id: str, response: str,
-                   escalated: bool, elapsed: float):
-    client = _lf()
-    cm = _root_cms.pop(session_id, None)
-    if not cm:
-        return
-    try:
-        if client:
+        with otel_tracer.start_as_current_span("investigation", attributes=attributes):
+            session_start(session_id, query, customer_id)
             try:
-                client.update_current_span(
-                    output={"response": response[:400]},
-                    metadata={"escalated": escalated,
-                              "elapsed_s": round(elapsed, 2)},
-                )
-            except Exception:
-                pass
-        cm.__exit__(None, None, None)
-        if client:
-            try:
-                client.flush()
-            except Exception:
-                pass
-    except Exception:
-        pass
+                yield
+            except Exception as e:
+                session_error(session_id, e)
+                raise
+    finally:
+        _on_step.reset(step_token)
+        _current.reset(token)
 
 
-def _lf_open_agent(session_id: str, agent: str):
-    client = _lf()
-    if not client:
-        return
-    try:
-        cm = client.start_as_current_observation(name=agent)
-        cm.__enter__()
-        _agent_cms[f"{session_id}:{agent}"] = cm
+def traced_node(agent: str, node):
+    """Wrap a graph node so each run gets its own agent span."""
+    @functools.wraps(node)
+    def run(state):
+        token = _current.set((state["session_id"], agent))
+        if _on_step.get():
+            _on_step.get()(agent)
         try:
-            client.update_current_span(metadata={"agent": agent})
-        except Exception:
-            pass
-    except Exception as e:
-        _warn(f"Langfuse agent open failed ({agent}): {e}")
+            with otel_tracer.start_as_current_span(f"invoke_agent {agent}", attributes={
+                "gen_ai.operation.name": "invoke_agent",
+                "gen_ai.agent.name": agent,
+                "session.id": state["session_id"],
+                "agentdesk.iteration": state.get("iteration", 0),
+            }) as span:
+                update = node(state)
+                if update.get("failed_agents"):
+                    span.set_status(StatusCode.ERROR, "LLM unavailable or invalid reply; fallback used")
+                return update
+        finally:
+            _current.reset(token)
+    return run
 
 
-def _lf_close_agent(session_id: str, agent: str,
-                    duration: float, success: bool):
-    client = _lf()
-    cm = _agent_cms.pop(f"{session_id}:{agent}", None)
-    if not cm:
-        return
-    try:
-        if client:
-            try:
-                client.update_current_span(
-                    metadata={"duration_s": round(duration, 3),
-                              "success": success}
-                )
-            except Exception:
-                pass
-        cm.__exit__(None, None, None)
-    except Exception:
-        pass
+@contextmanager
+def llm_span(model: str, system: str, user: str, max_tokens: int):
+    """One span per API attempt, so model fallbacks stay visible."""
+    attributes = {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": "groq",
+        "gen_ai.request.model": model,
+        "gen_ai.request.max_tokens": max_tokens,
+        "session.id": _current.get()[0],
+    }
+    if capture_content():
+        attributes["gen_ai.input.messages"] = json.dumps([
+            {"role": "system", "parts": [{"type": "text", "content": system}]},
+            {"role": "user",   "parts": [{"type": "text", "content": user}]}])
+    with otel_tracer.start_as_current_span(f"chat {model}", kind=SpanKind.CLIENT,
+                                           attributes=attributes):
+        yield
 
 
-def _lf_log_generation(session_id: str, agent: str, model: str,
-                        prompt_tokens: int, completion_tokens: int,
-                        latency_ms: float):
-    client = _lf()
-    if not client:
-        return
-    try:
-        cm = client.start_as_current_observation(name=f"llm.{agent}")
-        cm.__enter__()
-        try:
-            client.update_current_generation(
-                model=model,
-                usage={
-                    "input":  prompt_tokens,
-                    "output": completion_tokens,
-                    "total":  prompt_tokens + completion_tokens,
-                },
-                metadata={"latency_ms": round(latency_ms, 1)},
-            )
-        except Exception:
-            pass
-        cm.__exit__(None, None, None)
-    except Exception:
-        pass
+@contextmanager
+def tool_span(tool: str, args: tuple):
+    attributes = {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": tool,
+                  "session.id": _current.get()[0]}
+    if capture_content():
+        attributes["gen_ai.tool.call.arguments"] = json.dumps(args, default=str)
+    with otel_tracer.start_as_current_span(f"execute_tool {tool}", attributes=attributes):
+        yield
 
 
-def _lf_update(session_id: str, agent: str, key: str, value: Any):
-    """Safely enrich the active agent span with one metadata key."""
-    client = _lf()
-    if not client:
-        return
-    if f"{session_id}:{agent}" not in _agent_cms:
-        return
-    try:
-        client.update_current_span(metadata={key: value})
-    except Exception:
-        pass
+def _set(**attributes):
+    """Add agentdesk.* attributes to the span running right now."""
+    span = trace.get_current_span()
+    for key, value in attributes.items():
+        if value is not None:
+            span.set_attribute("agentdesk." + key.replace("__", "."), value)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -181,17 +140,14 @@ def _p(color: str, icon: str, label: str, msg: str, suffix: str = ""):
           flush=True)
 
 
-def _warn(msg: str):
-    print(f"  {YELLOW}⚠️   {msg}{R}", flush=True)
-
-
 def _log(session: str, event: str, data: Dict):
-    _events.append({
-        "ts":      datetime.now().isoformat(),
-        "session": session,
-        "event":   event,
-        "data":    data,
-    })
+    """A logging problem must never break a customer's request."""
+    try:
+        repo.add_event(session, event, data)
+        if event == "session.end":
+            repo.trim_events()
+    except Exception as e:
+        logger.warning(f"Trace event not saved: {e}")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -210,8 +166,6 @@ def session_start(session_id: str, query: str, customer_id: Optional[str]):
     print(flush=True)
     _log(session_id, "session.start",
          {"query": query, "customer_id": customer_id})
-    if _lf_enabled():
-        _lf_open_root(session_id, query, customer_id)
 
 
 def session_end(session_id: str, elapsed: float, escalated: bool,
@@ -228,8 +182,13 @@ def session_end(session_id: str, elapsed: float, escalated: bool,
     _log(session_id, "session.end",
          {"elapsed_s": elapsed, "escalated": escalated,
           "conflicts": conflict_count})
-    if _lf_enabled():
-        _lf_close_root(session_id, response, escalated, elapsed)
+    _set(response=response, escalated=escalated, conflicts=conflict_count)
+    trace.get_current_span().set_attribute("output.value", response)
+
+
+def session_error(session_id: str, error: Exception):
+    _p(RED, "❌ ", "INVESTIGATION FAILED", str(error)[:110])
+    _log(session_id, "session.error", {"error": str(error)})
 
 
 def plan_built(session_id: str, plan: List[str],
@@ -243,8 +202,6 @@ def plan_built(session_id: str, plan: List[str],
 def agent_start(session_id: str, agent: str):
     _p(CYAN, "▶  ", agent, "starting…")
     _log(session_id, f"{agent}.start", {})
-    if _lf_enabled():
-        _lf_open_agent(session_id, agent)
 
 
 def agent_end(session_id: str, agent: str,
@@ -255,8 +212,6 @@ def agent_end(session_id: str, agent: str,
        "complete" if success else "FAILED", f"{duration:.2f}s")
     _log(session_id, f"{agent}.end",
          {"duration_s": duration, "success": success})
-    if _lf_enabled():
-        _lf_close_agent(session_id, agent, duration, success)
 
 
 def tool_call(session_id: str, agent: str, tool: str,
@@ -267,24 +222,31 @@ def tool_call(session_id: str, agent: str, tool: str,
     _log(session_id, f"tool.{tool}",
          {"agent": agent, "success": success,
           "latency_ms": round(latency_ms, 1)})
-    _lf_update(session_id, agent, f"tool.{tool}",
-               {"success": success, "latency_ms": round(latency_ms, 1)})
+    span = trace.get_current_span()
+    if not success:
+        span.set_status(StatusCode.ERROR, preview)
+    elif capture_content():
+        span.set_attribute("gen_ai.tool.call.result", preview)
 
 
-def llm_call(session_id: str, agent: str,
-             prompt_tokens: int = 0, completion_tokens: int = 0,
-             latency_ms: float = 0):
-    toks = f"{prompt_tokens}→{completion_tokens} tok" if prompt_tokens else ""
-    _p(BLUE, "🧠 ", f"  LLM [{agent}]",
-       "llama-3.3-70b-versatile (Groq)", f"{toks}  {latency_ms:.0f}ms")
+def llm_call(model: str, prompt_tokens: int, completion_tokens: int,
+             latency_ms: float, reply: str = ""):
+    """Record a finished LLM call. Must run inside llm_span()."""
+    session_id, agent = _current.get()
+    _p(BLUE, "🧠 ", f"  LLM [{agent}]", f"{model} (Groq)",
+       f"{prompt_tokens}→{completion_tokens} tok  {latency_ms:.0f}ms")
     _log(session_id, f"llm.{agent}",
-         {"prompt_tokens": prompt_tokens,
+         {"model": model,
+          "prompt_tokens": prompt_tokens,
           "completion_tokens": completion_tokens,
           "latency_ms": round(latency_ms, 1)})
-    if _lf_enabled():
-        _lf_log_generation(session_id, agent,
-                           "llama-3.3-70b-versatile",
-                           prompt_tokens, completion_tokens, latency_ms)
+    span = trace.get_current_span()
+    span.set_attribute("gen_ai.response.model", model)
+    span.set_attribute("gen_ai.usage.input_tokens", prompt_tokens)
+    span.set_attribute("gen_ai.usage.output_tokens", completion_tokens)
+    if capture_content():
+        span.set_attribute("gen_ai.output.messages", json.dumps(
+            [{"role": "assistant", "parts": [{"type": "text", "content": reply}]}]))
 
 
 def finding(session_id: str, agent: str,
@@ -295,8 +257,7 @@ def finding(session_id: str, agent: str,
     _p(color, f"{icon} ", f"  [{agent}]", text[:110], f"conf:{confidence}")
     _log(session_id, f"finding.{agent}",
          {"text": text, "confidence": confidence})
-    _lf_update(session_id, agent, "finding",
-               {"text": text[:200], "confidence": confidence})
+    _set(finding=text, finding__confidence=confidence)
 
 
 def decision(session_id: str, point: str, choice: str,
@@ -306,8 +267,7 @@ def decision(session_id: str, point: str, choice: str,
     _p(MAGENTA, "   ", "  REASON", reasoning[:110])
     _log(session_id, f"decision.{point}",
          {"choice": choice, "reasoning": reasoning, "by": by})
-    _lf_update(session_id, by, f"decision.{point}",
-               {"choice": choice, "reasoning": reasoning})
+    _set(decision=choice, decision__point=point, decision__reasoning=reasoning)
 
 
 def conflict(session_id: str, src_a: str, src_b: str,
@@ -320,6 +280,7 @@ def conflict(session_id: str, src_a: str, src_b: str,
     _log(session_id, "conflict.detected",
          {"src_a": src_a, "src_b": src_b,
           "description": desc, "resolution": resolution})
+    _set(conflict=desc, conflict__resolution=resolution)
 
 
 def escalation(session_id: str, ticket_id: str,
@@ -335,14 +296,4 @@ def escalation(session_id: str, ticket_id: str,
     _log(session_id, "escalation.created",
          {"ticket_id": ticket_id, "priority": priority,
           "reason": reason, "team": team})
-    _lf_update(session_id, "EscalationAgent", "escalation",
-               {"ticket_id": ticket_id, "priority": priority, "team": team})
-
-
-# ── Flask /api/traces endpoint ────────────────────────────────
-def get_events() -> List[Dict]:
-    return list(_events)
-
-
-def clear_events():
-    _events.clear()
+    _set(ticket__id=ticket_id, ticket__priority=priority, ticket__team=team)

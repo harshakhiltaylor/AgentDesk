@@ -68,54 +68,77 @@ Rather than executing a static sequence of actions, the **Orchestrator** acts as
 ### 3. Structural Conflict Detection & Resolution
 A common issue in customer support is mismatched information (e.g., public documentation claims a feature is free, but the backend DB requires a Pro plan). AgentDesk contains dedicated logic within the Feature Agent to compare DB state with documentation state. If a conflict is discovered, it is explicitly flagged in the global context. The system is designed with a strict prioritization rule: **production database state always overrides generic documentation**.
 
-### 4. Enterprise-Grade Tool Resiliency
-All backend APIs and databases are wrapped in a robust simulation layer that mimics real-world conditions:
-* **Latency Simulation**: Simulates database query overhead.
-* **Failure Injection**: Incorporates random failure rates to test system behavior under stress.
-* **Graceful Degradation**: Agents are built with retry mechanisms and safe fallback logic. If a database query fails, the agent reports a fallback default to the Orchestrator instead of crashing the process.
+### 4. Failure Handling
+* **LLM failures**: each step has a fallback, so one failed or invalid reply does not end the request.
+* **Business rules**: a suspended account, a confirmed SLA breach or an unknown customer ID always goes to a person. The LLM cannot overrule this.
+* **Guardrail**: if the security check cannot run, the query is stopped.
 
 ### 5. Production Observability & Telemetry
-The system is instrumented with **Langfuse** for detailed LLM monitoring. Each run records:
-* Exact tool parameters and outputs.
-* Token count and prompt cost.
-* LLM latency.
-* Routing pathways across nodes.
+Every run is traced with **OpenTelemetry** as `investigation > invoke_agent > chat / execute_tool`. Each trace records:
+* The model that answered, including failed attempts before a fallback.
+* Input and output tokens, and latency.
+* Routing decisions, findings, conflicts and tickets.
+* Errors, marked on the exact step that failed.
+
+Traces go over OTLP to the backend set in `OTEL_EXPORTER_OTLP_ENDPOINT`. To view them locally with Phoenix:
+
+```bash
+docker compose up -d      # then open http://localhost:6006
+```
+
+Copy the two `OTEL_` lines from `.env.example` into `.env` to turn export on. Full prompts and tool data are exported only when `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true`.
 
 This ensures the agent workflows can be audited, debugged, and optimized continuously.
 
 ---
 
 ## Tech Stack
-* **LLM Backbone**: LLaMA-3.3-70B-Versatile (via Groq)
+* **LLM Backbone**: GPT-OSS 120B (via Groq)
 * **Agent Framework**: LangGraph
-* **Web Services**: Flask (Backend API), React (Interactive Frontend)
-* **Observability**: Langfuse
+* **Web Services**: FastAPI (Backend API), React (Interactive Frontend)
+* **Database**: PostgreSQL
+* **Observability**: OpenTelemetry (OTLP), viewed in Arize Phoenix
 * **Testing**: Python `unittest` framework
+
+---
+
+## Running Locally
+
+You need Docker and a [Groq API key](https://console.groq.com/keys).
+
+```bash
+cp .env.example .env              # then add your GROQ_API_KEY
+docker compose up -d --build
+```
+
+* App: http://localhost:8080
+* API docs: http://localhost:8080/docs
+* Traces: http://localhost:6006
+
+The first start creates the tables and loads 25 sample customers. `docker compose down` stops everything and keeps the data.
+
+### For coding, without rebuilding images
+
+```bash
+docker compose up -d postgres phoenix
+pip install -r requirements.txt
+python app.py                     # API on http://localhost:5001
+cd frontend && npm install && npm run dev
+```
 
 ---
 
 ## Testing & Evaluation Suite
 
-AgentDesk features an automated **Integration Regression Testing Harness** located in [tests/test_scenarios.py].
-
-### 1. Robust 10-Scenario Dataset
-Tests are driven by a production-style golden dataset in [query_results.json](results/query_results.json), containing **10 highly challenging test cases** targeting:
-*   **Simple Configuration Scenarios**: Dark mode parameters.
-*   **SLA breaches**: Latency calculations (e.g. 10-day outage credits against daily MRR constraints).
-*   **Overage restrictions**: Overage seat counting (15 used seats vs 10 seat capacity bounds).
-*   **Billing Security**: Action routing blocks for suspended billing accounts.
-*   **Database Exceptions**: Graceful handling of unknown/empty database profiles.
-
-### 2. Dynamic Isolated Execution
-Rather than running in a single fragile thread, the suite dynamically binds each scenario as an **independent test case** on startup. If a single scenario fails or encounters rate limits, the remaining 9 cases run completely, presenting a comprehensive evaluation report.
-
-### 3. API Resilience & Backoff
-To handle cloud provider rate limits (such as Groq's daily token limits), the test suite incorporates **exponential backoff retry mechanisms**. If a `429 RateLimitError` is caught, the harness waits and retries (increasing pauses from 6s to 20s+) before registering a failure.
-
-### 4. Running the Tests
-To run the evaluation suite locally:
+**Offline tests** use a separate PostgreSQL database and make no LLM calls. They run in CI on every push:
 ```bash
-python3 -m unittest tests/test_scenarios.py
+python -m unittest discover -s tests -t .
 ```
+
+**Live evals** run the 12 scenarios in [query_results.json](results/query_results.json) against the real LLM:
+```bash
+python -m evals.runner
+```
+A scenario passes only if every rule holds: escalation decision, required agents, conflict detection, key facts, ticket ID, no placeholders, and a quality score of at least 4 out of 5 from an LLM judge. Scores are added to the traces, and the report is saved to `results/eval_report.json`.
 
 ---

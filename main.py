@@ -10,6 +10,8 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 sys.path.insert(0, os.path.dirname(__file__))
 from agents.graph import run_investigation
+from database import db
+from monitoring.telemetry import configure_exporters
 
 SCENARIOS = {
     1: ("How do I enable dark mode in my account?",                                                            "CUST-001"),
@@ -36,6 +38,8 @@ def main():
     else:
         p.print_help(); sys.exit(1)
 
+    db.setup()
+    configure_exporters()
     result = run_investigation(query, cid)
 
     if args.json:
@@ -47,7 +51,7 @@ def main():
         print(f"ELAPSED : {result['elapsed_s']}s")
         print(f"\n💬 RESPONSE:\n{result['response']}")
         if result["escalated"]:
-            t = result.get("escalation_ticket", {})
+            t = result.get("escalation_ticket") or {}
             print(f"\n🚨 ESCALATED — Ticket: {t.get('ticket_id')} | Priority: {t.get('priority')}")
         print("="*60)
 

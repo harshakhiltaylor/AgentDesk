@@ -1,0 +1,16 @@
+# Only what the API needs. Never secrets.
+**/.env
+**/.env.*
+.git
+.github
+**/__pycache__
+**/.DS_Store
+.venv
+venv
+frontend
+interview_kit
+tests
+*.md
+Dockerfile
+docker-compose.yml
+render.yaml

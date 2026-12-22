@@ -14,8 +14,6 @@ from tools.escalation_tools import EscalationTools
 class TestAccountTools(unittest.TestCase):
     def setUp(self):
         self.tools = AccountTools()
-        # Disable random failures for tests
-        self.tools.FAILURE_RATE = 0.0
 
     def test_lookup_known_customer(self):
         result = self.tools.lookup_customer("CUST-001")
@@ -45,7 +43,6 @@ class TestAccountTools(unittest.TestCase):
 class TestFeatureTools(unittest.TestCase):
     def setUp(self):
         self.tools = FeatureTools()
-        self.tools.FAILURE_RATE = 0.0
 
     def test_feature_matrix(self):
         result = self.tools.get_feature_matrix()
@@ -78,7 +75,6 @@ class TestFeatureTools(unittest.TestCase):
 class TestContractTools(unittest.TestCase):
     def setUp(self):
         self.tools = ContractTools()
-        self.tools.FAILURE_RATE = 0.0
 
     def test_lookup_contract(self):
         result = self.tools.lookup_contract("CONTRACT-003")
@@ -100,7 +96,6 @@ class TestContractTools(unittest.TestCase):
 class TestEscalationTools(unittest.TestCase):
     def setUp(self):
         self.tools = EscalationTools()
-        self.tools.FAILURE_RATE = 0.0
 
     def test_create_ticket(self):
         result = self.tools.create_escalation_ticket(

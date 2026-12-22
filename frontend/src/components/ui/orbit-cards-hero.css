@@ -1,0 +1,111 @@
+.oh { position: relative; overflow: hidden; border-bottom: 1px solid var(--color-line); height: calc(981px * var(--oh-s, 1)); color: #111; }
+.oh :where(h1, h4, p, i, b, small) { margin: 0; font-style: normal; }
+.oh-copy, .oh-stage { position: absolute; top: 0; left: calc(50% - 720px * var(--oh-s, 1)); width: 1440px; height: 981px; transform: scale(var(--oh-s, 1)); transform-origin: 0 0; }
+.oh-art { position: absolute; inset: 0; pointer-events: none; }
+.oh-copy { z-index: 1; pointer-events: none; text-align: center; }
+
+/* text */
+.oh .h1 { position: absolute; inset: 116px 0 auto; font-family: var(--font-serif); color: #121212; }
+.oh .l1, .oh .l2 { display: block; line-height: 88px; word-spacing: .09em; }
+.oh .l1 { font-weight: 500; font-size: 101.8px; letter-spacing: -.077em; transform: scaleX(.935); }
+.oh .l2 { font-style: italic; font-weight: 400; font-size: 98.4px; letter-spacing: -.072em; margin-top: 13px; }
+.oh .sub { position: absolute; top: 325px; left: 50%; width: 460px; margin-left: -230px; font-size: 16.5px; line-height: 1.35; color: var(--color-mute); letter-spacing: -.01em; text-wrap: balance; }
+.oh .btns { position: absolute; inset: 392px 0 auto; display: flex; justify-content: center; gap: 14px; }
+.oh .btn { height: 48px; padding: 0 24px; border-radius: 24px; display: flex; align-items: center; gap: 10px; font-size: 15.5px; font-weight: 500; letter-spacing: -.015em; pointer-events: auto; }
+.oh .go { background: #141414; color: #fff; box-shadow: 0 10px 24px -12px rgb(0 0 0 / .5); }
+.oh .go svg { transition: transform .3s cubic-bezier(.3,1.4,.5,1); }
+.oh .go:hover svg { transform: translateX(3px); }
+.oh .watch { background: #fdfcfa; padding-left: 16px; box-shadow: inset 0 0 0 1px #e2e0da, 0 6px 18px -12px rgb(0 0 0 / .18); }
+.oh .watch:hover { background: #fff; }
+.oh .watch i { width: 22px; height: 22px; border-radius: 50%; background: #141414; color: #fff; display: grid; place-items: center; }
+
+/* the head in its ring of cards */
+.oh .scene { position: absolute; inset: 0; perspective: 1980px; perspective-origin: 907px 747px; }
+.oh .world { position: absolute; inset: 0; transform-style: preserve-3d; }
+.oh .man { position: absolute; left: 359px; top: 462px; width: 720px; height: 537px; max-width: none; transform: translateZ(0); }
+.oh .ringwrap { position: absolute; left: 729px; top: 689px; width: 0; height: 0; transform-style: preserve-3d; }
+.oh .orb { position: absolute; transform-style: preserve-3d; transform: rotateX(15.7deg) rotateZ(-2.8deg); }
+.oh .spin, .oh .pnl { position: absolute; left: 0; top: 0; transform-style: preserve-3d; }
+.oh .path { position: absolute; width: 684px; height: 684px; left: -342px; top: -342px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgb(30 30 30 / .15); clip-path: inset(0 0 50% 0); transform: translateY(-52px) rotateX(90deg); }
+.oh .st { position: absolute; overflow: hidden; }
+.oh .pn { position: absolute; left: 0; top: 0; border-radius: 14px; overflow: hidden; }
+.oh .pn.glass { background: linear-gradient(100deg, #efefed, #f8f8f7 42%, #e3e3e1); box-shadow: inset 0 0 0 1px #fff, inset 0 -14px 24px rgb(0 0 0 / .04); }
+.oh .pn.tile { background: #ccc center/cover no-repeat; box-shadow: inset 0 0 0 2px rgb(255 255 255 / .6); }
+.oh .pn.drk { background: linear-gradient(90deg, #2c2c2c, #8d8d8d 65%, #d9d9d7); }
+.oh .ct { position: absolute; inset: 0; transition: opacity .35s; }
+.oh .bk .ct { opacity: 0; }
+.oh .bk .pn { background: #ebebe9 !important; box-shadow: none; }
+.oh .pn img { position: absolute; left: 15px; top: 50%; width: 32px; height: 32px; max-width: none; margin-top: -16px; }
+.oh .pn b { position: absolute; left: 55px; font-size: 19.5px; font-weight: 500; letter-spacing: -.025em; color: #191919; line-height: 20px; }
+.oh .pn small { position: absolute; left: 55px; font-size: 10.4px; color: #6d6c69; white-space: nowrap; }
+
+.oh .lines { position: absolute; inset: 0; width: 1440px; height: 981px; overflow: visible; }
+.oh .lines path { fill: none; stroke: #cfcdc8; stroke-width: 1.1; }
+.oh .lines .pulse { stroke: #8f8d88; stroke-width: 1.4; stroke-linecap: round; stroke-dasharray: 26 600; animation: oh-pulse 5.5s cubic-bezier(.45,0,.3,1) 2.6s infinite both; }
+.oh .lines .pulse.r { animation-delay: 4.4s; }
+
+/* side cards */
+.oh .card { position: absolute; border-radius: 24px; background: #fdfdfc; box-shadow: 0 0 0 1px rgb(0 0 0 / .035), 0 22px 40px -22px rgb(40 35 25 / .28); }
+.oh .cardL { left: 110px; top: 264px; width: 201px; height: 197px; transform: rotate(-6deg); }
+.oh .cardR { left: 1137px; top: 366px; width: 194px; height: 190px; transform: rotate(8deg); }
+.oh .float { position: absolute; inset: 0; padding: 28px 0 0 29px; }
+.oh .card h4 { margin-top: 18px; font-size: 17.5px; line-height: 20.5px; font-weight: 500; letter-spacing: -.025em; }
+.oh .card p { margin-top: 5px; font-size: 13.5px; line-height: 17px; color: var(--color-mute); letter-spacing: -.01em; }
+.oh .wave { width: 34px; height: 34px; border-radius: 50%; background: #f0efec; display: flex; align-items: center; justify-content: center; gap: 2.4px; }
+.oh .wave b { width: 2px; height: 5px; border-radius: 2px; background: #151515; animation: oh-eq 1.2s ease-in-out infinite; }
+.oh .wave b:nth-child(2) { height: 11px; animation-delay: -.5s; } .oh .wave b:nth-child(3) { height: 16px; animation-delay: -.1s; } .oh .wave b:nth-child(4) { height: 11px; animation-delay: -.7s; }
+.oh .stack { display: flex; height: 34px; }
+.oh .stack > * { width: 32px; height: 32px; margin-right: -7px; border-radius: 10px; box-shadow: 0 0 0 2.5px #fdfdfc; }
+
+.oh .badge { position: absolute; left: 1265px; top: 165px; width: 90px; height: 90px; }
+.oh .round { width: 90px; height: 90px; animation: oh-spin 22s linear infinite; }
+.oh .badge text { font-size: 8.6px; font-weight: 600; letter-spacing: .2em; fill: #232323; }
+.oh .star { position: absolute; left: 30.5px; top: 30.5px; width: 29px; height: 29px; }
+.oh .corner { position: absolute; top: 800px; font-size: 16px; line-height: 19.5px; color: var(--color-mute); letter-spacing: -.01em; }
+.oh .corner::before { content: ""; display: block; width: 29px; height: 2px; margin-bottom: 14px; border-radius: 1px; background: #d9d7d2; }
+.oh .bl { left: 84px; } .oh .br { left: 1232px; }
+
+.oh-pause { position: absolute; z-index: 2; right: 24px; bottom: 20px; height: 32px; padding: 0 12px; border-radius: 16px; display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--color-mute); background: rgb(251 250 247 / .85); }
+.oh-pause:hover { color: #111; }
+
+/* one opening sequence */
+@keyframes oh-rise { from { opacity: 0; translate: 0 18px; filter: blur(12px); } }
+@keyframes oh-head { from { opacity: 0; transform: translateY(70px) scale(.96); filter: blur(14px); } }
+@keyframes oh-ringin { from { transform: translateY(60px) scale(.72); } to { transform: none; } }
+@keyframes oh-fade { from { opacity: 0; } }
+@keyframes oh-pop { from { opacity: 0; scale: .86; translate: 0 20px; } }
+@keyframes oh-float { 50% { translate: 0 -9px; rotate: -1.2deg; } }
+@keyframes oh-draw { from { stroke-dashoffset: var(--len); } to { stroke-dashoffset: 0; } }
+@keyframes oh-pulse { 0% { stroke-dashoffset: 26; opacity: 0; } 8%, 55% { opacity: 1; } 70%, 100% { stroke-dashoffset: -330; opacity: 0; } }
+@keyframes oh-spin { to { transform: rotate(360deg); } }
+@keyframes oh-eq { 50% { transform: scaleY(.45); } }
+.oh .l1 { animation: oh-rise 1s cubic-bezier(.2,.8,.2,1) .1s both; }
+.oh .l2 { animation: oh-rise 1s cubic-bezier(.2,.8,.2,1) .25s both; }
+.oh .sub, .oh .btns { animation: oh-rise .9s cubic-bezier(.2,.8,.2,1) .4s both; }
+.oh .man { animation: oh-head 1.5s cubic-bezier(.2,.8,.2,1) .3s both; }
+.oh .ringwrap { animation: oh-ringin 1.8s cubic-bezier(.2,.8,.2,1) .5s both; }
+.oh .st, .oh .path { animation: oh-fade 1.2s ease .7s both; }
+.oh .cardL { animation: oh-pop 1.1s cubic-bezier(.2,1.25,.35,1) .9s both; }
+.oh .cardR { animation: oh-pop 1.1s cubic-bezier(.2,1.25,.35,1) 1.05s both; }
+.oh .float { animation: oh-float 6s ease-in-out 2.2s infinite; }
+.oh .cardR .float { animation-duration: 6.8s; }
+.oh .lines .base { stroke-dasharray: var(--len); animation: oh-draw 1.3s cubic-bezier(.5,0,.2,1) 1.3s both; }
+.oh .badge, .oh .corner { animation: oh-fade 1s ease 1.1s both; }
+.oh.paused :is(.float, .round, .wave b, .pulse) { animation-play-state: paused; }
+
+/* Narrow: the text is normal page text, the art is cropped to the head and ring */
+@media (max-width: 1100px) {
+  .oh { height: auto; padding-top: 128px; }
+  .oh-copy { position: relative; left: 0; width: auto; height: auto; transform: none; padding: 0 20px; }
+  .oh .h1, .oh .sub, .oh .btns { position: static; }
+  .oh .l1, .oh .l2 { font-size: clamp(46px, 12.6vw, 104px); line-height: .92; transform: none; letter-spacing: -.06em; }
+  .oh .l2 { margin-top: .1em; }
+  .oh .sub { width: auto; max-width: 30em; margin: 24px auto 0; font-size: 17px; line-height: 1.45; }
+  .oh .btns { margin-top: 26px; flex-wrap: wrap; gap: 10px; }
+  .oh-art { position: relative; inset: auto; height: calc(511px * var(--oh-s)); margin-top: 28px; overflow: hidden; }
+  .oh-stage { left: calc(50% - 719px * var(--oh-s)); top: calc(-470px * var(--oh-s)); }
+  .oh :is(.lines, .card, .badge, .corner) { display: none; }
+  .oh-pause { right: 12px; bottom: 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) { .oh .pulse { display: none; } }

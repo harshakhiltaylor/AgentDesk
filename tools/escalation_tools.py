@@ -1,16 +1,13 @@
 """
 escalation_tools.py
 -------------------
-Mock tools for the Escalation Agent.
+Tools for the Escalation Agent. Tickets are stored in PostgreSQL.
 """
-import sys, os, uuid
-sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
-
+import uuid
 from datetime import datetime
-from tools.tool_base import BaseTool, ToolResult
 
-# In-memory store for created tickets (simulates DB)
-ESCALATION_TICKETS = {}
+from database import repository as repo
+from tools.tool_base import BaseTool, NotFound, ToolResult
 
 ROUTING_TABLE = {
     "sla_violation":      {"team": "Customer Success", "priority": "P1"},
@@ -19,6 +16,9 @@ ROUTING_TABLE = {
     "account_suspension": {"team": "Account Management","priority": "P1"},
     "feature_request":    {"team": "Product",           "priority": "P3"},
     "general_inquiry":    {"team": "Support Tier 1",    "priority": "P3"},
+    "documentation_error":{"team": "Product",          "priority": "P3"},
+    "unknown_customer":   {"team": "Support Tier 2",   "priority": "P2"},
+    "security":           {"team": "Security Compliance", "priority": "P1"},
     "onboarding":         {"team": "Onboarding",        "priority": "P2"},
     "default":            {"team": "Support Tier 2",    "priority": "P2"},
 }
@@ -26,18 +26,21 @@ ROUTING_TABLE = {
 
 class EscalationTools(BaseTool):
 
-    def create_escalation_ticket(self, reason: str, priority: str, context: dict) -> ToolResult:
+    def create_escalation_ticket(self, reason: str, priority: str, context: dict,
+                                 team: str = "Support Tier 2",
+                                 prefix: str = "ESC") -> ToolResult:
         def _inner():
-            ticket_id = f"ESC-{uuid.uuid4().hex[:6].upper()}"
+            ticket_id = f"{prefix}-{uuid.uuid4().hex[:6].upper()}"
             ticket = {
                 "ticket_id": ticket_id,
                 "reason": reason,
                 "priority": priority,
+                "team": team,
                 "context": context,
                 "created_at": datetime.now().isoformat(),
                 "status": "open",
             }
-            ESCALATION_TICKETS[ticket_id] = ticket
+            repo.save_escalation(ticket)
             return ticket
         return self._call("create_escalation_ticket", _inner)
 
@@ -48,19 +51,9 @@ class EscalationTools(BaseTool):
         return self._call("get_escalation_routing", _inner)
 
     def notify_support_team(self, ticket_id: str) -> ToolResult:
+        """No Slack or email account is connected, so this only confirms the ticket exists."""
         def _inner():
-            ticket = ESCALATION_TICKETS.get(ticket_id)
-            if not ticket:
-                raise ValueError(f"Ticket {ticket_id} not found")
-            # Simulate notification
-            return {"notified": True, "ticket_id": ticket_id, "channel": "slack+email"}
+            if not repo.get_escalation(ticket_id):
+                raise NotFound(f"Ticket {ticket_id} not found")
+            return {"notified": False, "simulated": True, "ticket_id": ticket_id}
         return self._call("notify_support_team", _inner)
-
-    def log_escalation_reason(self, ticket_id: str, reason: str) -> ToolResult:
-        def _inner():
-            ticket = ESCALATION_TICKETS.get(ticket_id)
-            if not ticket:
-                raise ValueError(f"Ticket {ticket_id} not found")
-            ticket["logged_reason"] = reason
-            return {"logged": True, "ticket_id": ticket_id}
-        return self._call("log_escalation_reason", _inner)
