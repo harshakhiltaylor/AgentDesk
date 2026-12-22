@@ -1,0 +1,39 @@
+# Local services. Start: docker compose up -d
+#   PostgreSQL  localhost:5432
+#   Phoenix     http://localhost:6006  (trace viewer)
+# Both ports are only reachable from this computer.
+services:
+  postgres:
+    image: postgres:17-alpine
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: agentdesk
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agentdesk}   # local development only
+      POSTGRES_DB: agentdesk
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentdesk"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  phoenix:
+    image: arizephoenix/phoenix:version-23.2.0
+    ports:
+      - "127.0.0.1:6006:6006"
+    environment:
+      PHOENIX_WORKING_DIR: /data
+      # No login, because the port above is only reachable from this computer.
+      # Set to "true" before exposing Phoenix on a network.
+      PHOENIX_ENABLE_AUTH: "false"
+      PHOENIX_TELEMETRY_ENABLED: "false"
+    volumes:
+      - phoenix_data:/data
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  phoenix_data:

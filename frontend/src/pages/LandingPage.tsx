@@ -145,7 +145,7 @@ export default function LandingPage() {
               color: 'rgba(240,244,255,0.45)', marginBottom: 32,
             }}
           >
-            LangGraph &nbsp;·&nbsp; LLaMA-3 &nbsp;·&nbsp; Langfuse
+            LangGraph &nbsp;·&nbsp; GPT-OSS &nbsp;·&nbsp; OpenTelemetry
           </p>
 
           {/* H1 */}
@@ -295,7 +295,7 @@ export default function LandingPage() {
                 </div>
               </div>
               <p style={{ fontSize: 13, color: 'rgba(240,244,255,0.6)', lineHeight: 1.7, marginBottom: 24 }}>
-                Specializes in Doc Intelligence ,  designing agentic loops, LLM prompt templates, RAG based systems and structured database integrations. Built AgentDesk as a showcase of production-ready agent deployment using LangGraph, Groq, and Langfuse.
+                Specializes in Doc Intelligence ,  designing agentic loops, LLM prompt templates, RAG based systems and structured database integrations. Built AgentDesk as a showcase of production-ready agent deployment using LangGraph, Groq, and OpenTelemetry.
               </p>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -387,14 +387,14 @@ export default function LandingPage() {
                 <ul style={{ paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 14, fontSize: 13, color: 'rgba(240,244,255,0.6)', lineHeight: 1.65 }}>
                   <li><strong>Dynamic State Routing:</strong> Instead of simple sequential routing, the orchestrator evaluates the system context after each node run and decides the next appropriate step dynamically.</li>
                   <li><strong>Unified Memory Context:</strong> All agents post structured findings into a shared state object in LangGraph, ensuring downstream specialists can cross-reference logs.</li>
-                  <li><strong>LLM Engine:</strong> Powered by Groq LLaMA-3.3-70B running on custom prompt variables to enforce structured JSON output.</li>
+                  <li><strong>LLM Engine:</strong> Powered by Groq GPT-OSS 120B running on custom prompt variables to enforce structured JSON output.</li>
                 </ul>
               </div>
 
               <div className="liquid-glass" style={{ borderRadius: 20, padding: 28 }}>
                 <h3 style={{ fontSize: 16, fontWeight: 600, color: '#f0f4ff', marginBottom: 16 }}>Production Observability</h3>
                 <ul style={{ paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 14, fontSize: 13, color: 'rgba(240,244,255,0.6)', lineHeight: 1.65 }}>
-                  <li><strong>Langfuse Integration:</strong> Full tracing enabled for each agent step, logging raw tool parameters, token usage counts, and intermediate LLM prompts.</li>
+                  <li><strong>OpenTelemetry Tracing:</strong> Every agent step, LLM call and tool call is traced with its model, token counts, latency and errors.</li>
                   <li><strong>Failure Tolerance:</strong> Embedded tool handlers catch random timeouts and errors gracefully, returning static fallbacks to guarantee uptime.</li>
                   <li><strong>Security Audits:</strong> Complete isolation of credential storage via environment configurations, eliminating client-side API token leakage.</li>
                 </ul>
@@ -569,7 +569,7 @@ export default function LandingPage() {
           background: 'rgba(7, 24, 40, 0.4)',
         }}>
           <p style={{ fontSize: 11, color: 'rgba(240,244,255,0.25)', letterSpacing: '0.05em' }}>
-            AgentDesk &nbsp;·&nbsp; LangGraph + Groq (LLaMA-3.3-70B) + Langfuse + Flask &nbsp;·&nbsp; Harsh Tailor
+            AgentDesk &nbsp;·&nbsp; LangGraph + Groq (GPT-OSS 120B) + OpenTelemetry + Flask &nbsp;·&nbsp; Harsh Tailor
           </p>
         </footer>
 
@@ -597,6 +597,6 @@ const FEATURES: { Icon: React.ElementType; title: string; desc: string }[] = [
   {
     Icon: BarChart3,
     title: 'Full Observability',
-    desc: 'Langfuse traces every LLM call, tool execution, routing decision, and token cost in production.',
+    desc: 'OpenTelemetry traces every LLM call, tool execution, routing decision, and token count.',
   },
 ]

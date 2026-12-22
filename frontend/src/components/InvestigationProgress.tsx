@@ -1,22 +1,25 @@
-import { Brain, Search, Scale, PenLine } from 'lucide-react'
+import { ShieldCheck, Brain, User, Puzzle, FileText, AlertOctagon, PenLine } from 'lucide-react'
 
 interface InvestigationProgressProps {
   isLoading: boolean
-  step: number
+  /** Agents started so far, in order. The last one is running now. */
+  steps: string[]
 }
 
-const STEPS = [
-  { icon: Brain,   label: 'Orchestrator analyzing query and building investigation plan…' },
-  { icon: Search,  label: 'Specialist agents gathering data from connected tools…' },
-  { icon: Scale,   label: 'Cross-referencing findings across all agent outputs…' },
-  { icon: PenLine, label: 'Synthesizing final customer-facing response…' },
-]
+const AGENTS: Record<string, { icon: typeof Brain; label: string }> = {
+  GuardrailsAgent:   { icon: ShieldCheck,  label: 'Checking the request for security problems…' },
+  OrchestratorAgent: { icon: Brain,        label: 'Orchestrator deciding what to look at next…' },
+  AccountAgent:      { icon: User,         label: 'Looking up plan, billing and account status…' },
+  FeatureAgent:      { icon: Puzzle,       label: 'Checking feature availability and limits…' },
+  ContractAgent:     { icon: FileText,     label: 'Checking contract terms and SLA…' },
+  EscalationAgent:   { icon: AlertOctagon, label: 'Deciding whether a person needs to step in…' },
+  SynthesisAgent:    { icon: PenLine,      label: 'Writing the reply…' },
+}
 
-export default function InvestigationProgress({ isLoading, step }: InvestigationProgressProps) {
+export default function InvestigationProgress({ isLoading, steps }: InvestigationProgressProps) {
   if (!isLoading) return null
 
-  const progress = Math.min(8 + step * 23, 90)
-  const current  = STEPS[step % STEPS.length]
+  const current  = AGENTS[steps[steps.length - 1]] ?? { icon: Brain, label: 'Sending the request…' }
   const StepIcon = current.icon
 
   return (
@@ -40,19 +43,8 @@ export default function InvestigationProgress({ isLoading, step }: Investigation
           </span>
         </div>
         <span style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'monospace' }}>
-          {Math.round(progress)}%
+          Step {Math.max(steps.length, 1)}
         </span>
-      </div>
-
-      {/* Progress bar */}
-      <div style={{
-        width: '100%', height: 4, borderRadius: 99,
-        background: 'var(--bg-elevated)', overflow: 'hidden', marginBottom: 16,
-      }}>
-        <div
-          className="progress-shimmer"
-          style={{ height: '100%', borderRadius: 99, width: `${progress}%`, transition: 'width 0.6s ease' }}
-        />
       </div>
 
       {/* Current step */}
@@ -70,15 +62,12 @@ export default function InvestigationProgress({ isLoading, step }: Investigation
         </span>
       </div>
 
-      {/* Step dots */}
-      <div style={{ display: 'flex', gap: 6, marginTop: 16 }}>
-        {STEPS.map((_, i) => (
-          <div key={i} style={{
-            height: 3, borderRadius: 99,
-            flex: i <= step % STEPS.length ? 2 : 1,
-            background: i <= step % STEPS.length ? 'var(--accent)' : 'var(--bg-elevated)',
-            transition: 'flex 0.4s ease, background 0.4s ease',
-          }} />
+      {/* Agents that have run */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 16 }}>
+        {steps.map((agent, i) => (
+          <span key={i} className="agent-badge" style={{ opacity: i === steps.length - 1 ? 1 : 0.55 }}>
+            {agent}
+          </span>
         ))}
       </div>
     </div>

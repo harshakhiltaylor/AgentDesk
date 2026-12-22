@@ -33,6 +33,7 @@ class SupportState(TypedDict):
     session_id:   str
     query:        str
     customer_id:  Optional[str]
+    history:      str             # earlier turns of this conversation
 
     # ── Dynamic routing — set by Orchestrator each loop ───
     # One of: "account" | "feature" | "contract" | "escalation" | "done"
@@ -46,10 +47,13 @@ class SupportState(TypedDict):
     issue_date:         Optional[str]
     iteration:          int         # how many times Orchestrator has run
 
-    # ── Shared metadata (written by AccountAgent) ────────
+    # ── Shared metadata (loaded from the database at start) ─
+    customer_name:  Optional[str]
+    customer_found: bool            # False when the given ID does not exist
     customer_plan:  str
     account_status: str
     contract_id:    Optional[str]
+    sla_breach:     Optional[dict]  # set by ContractAgent when a breach is confirmed
 
     # ── Append-only lists — all agents write to these ─────
     findings:  Annotated[List[dict], _merge_list]

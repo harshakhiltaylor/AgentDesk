@@ -113,6 +113,7 @@ export default function ResultsPanel({ data, elapsed }: ResultsPanelProps) {
             {[
               ['Ticket ID', ticket.ticket_id],
               ['Priority', ticket.priority],
+              ['Team', ticket.team ?? 'Support'],
               ['Created', String(ticket.created_at).slice(0, 19)],
             ].map(([k, v]) => (
               <div key={k} style={{ fontSize: 12 }}>

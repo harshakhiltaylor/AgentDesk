@@ -1,4 +1,6 @@
-export const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:5001') + '/api'
+// Accepts "https://host", "https://host/" or a bare "host"
+const rawUrl = (import.meta.env.VITE_API_URL || 'http://localhost:5001').replace(/\/+$/, '')
+export const API_BASE = (/^https?:\/\//.test(rawUrl) ? rawUrl : `https://${rawUrl}`) + '/api'
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -34,6 +36,7 @@ export interface Conflict {
 export interface EscalationTicket {
   ticket_id: string
   priority: string
+  team?: string
   created_at: string
   reason: string
 }
@@ -41,6 +44,7 @@ export interface EscalationTicket {
 export interface InvestigationResult {
   success: boolean
   session_id?: string
+  conversation_id?: string
   response?: string
   plan?: string[]
   plan_reasoning?: string
@@ -67,17 +71,43 @@ export async function getCustomers(): Promise<Customer[]> {
   return res.json()
 }
 
-export async function postQuery(
+type StreamMessage =
+  | { type: 'step'; agent: string }
+  | { type: 'result'; data: InvestigationResult }
+  | { type: 'error'; error: string }
+
+/** Runs a query and calls onStep each time an agent starts. */
+export async function streamQuery(
   query: string,
   customerId: string | null,
+  conversationId: string | null,
+  onStep: (agent: string) => void,
 ): Promise<InvestigationResult> {
-  const res = await fetch(`${API_BASE}/query`, {
+  const res = await fetch(`${API_BASE}/query/stream`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, customer_id: customerId }),
+    body: JSON.stringify({ query, customer_id: customerId, conversation_id: conversationId }),
     signal: AbortSignal.timeout(180000),
   })
-  const data = await res.json()
-  if (!res.ok) throw new Error(data.error ?? `Request failed: ${res.status}`)
-  return data
+  if (!res.ok || !res.body) {
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data.error ?? `Request failed: ${res.status}`)
+  }
+
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += value
+    const lines = buffer.split('\n')
+    buffer = lines.pop() ?? ''
+    for (const line of lines.filter(Boolean)) {
+      const message = JSON.parse(line) as StreamMessage
+      if (message.type === 'step') onStep(message.agent)
+      else if (message.type === 'result') return message.data
+      else throw new Error(message.error)
+    }
+  }
+  throw new Error('The connection closed before the answer arrived. Please try again.')
 }

@@ -14,22 +14,38 @@ The Orchestrator is the ONLY decision-maker. It is called:
 No agent order is hardcoded. The Orchestrator reasons dynamically.
 """
 import json
+import logging
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
+
+from pydantic import BaseModel
 
 from memory.graph_state import SupportState
 from agents.llm_client import chat
+from agents.schemas import ContractReply, EscalationReply, RouterReply, SpecialistReply
+from database import repository as repo
 from tools.account_tools    import AccountTools
 from tools.feature_tools    import FeatureTools
 from tools.contract_tools   import ContractTools
 from tools.escalation_tools import EscalationTools
 import monitoring.tracer as T
 
+logger = logging.getLogger("agentdesk.nodes")
+
 _account_tools    = AccountTools()
 _feature_tools    = FeatureTools()
 _contract_tools   = ContractTools()
 _escalation_tools = EscalationTools()
+
+GUARDRAIL_BLOCKED_MESSAGE = (
+    "We can't process this request because it was flagged by our security checks. "
+    "If you think this is a mistake, please rephrase your question or contact support."
+)
+GUARDRAIL_UNAVAILABLE_MESSAGE = (
+    "We're unable to process your request right now. Please try again in a few minutes."
+)
+VALID_PRIORITIES = {"P1", "P2", "P3"}
 
 
 # ─────────────────────────────────────────────────────────────
@@ -38,11 +54,148 @@ _escalation_tools = EscalationTools()
 
 def _safe(session_id: str, agent: str, tool_fn, *args, fallback=None):
     t0 = time.time()
-    r  = tool_fn(*args)
-    ms = (time.time() - t0) * 1000
-    T.tool_call(session_id, agent, r.tool_name, r.success,
-                str(r.data)[:60] if r.success else (r.error or ""), ms)
+    with T.tool_span(tool_fn.__name__, args):
+        r  = tool_fn(*args)
+        ms = (time.time() - t0) * 1000
+        T.tool_call(session_id, agent, r.tool_name, r.success,
+                    str(r.data) if r.success else (r.error or ""), ms)
     return r.data if r.success else fallback
+
+
+def _ask(agent: str, schema: type[BaseModel], system: str, user: str, **kwargs) -> tuple[dict, bool]:
+    """Call the LLM for a JSON reply that fits `schema`. Returns (reply, ok); never raises."""
+    try:
+        raw, *_ = chat(system, user, json_mode=True, **kwargs)
+        return schema.model_validate(_parse_json(raw)).model_dump(), True
+    except Exception as e:
+        logger.error(f"[{agent}] LLM call failed or reply was invalid: {e}")
+        return {}, False
+
+
+def load_customer_context(sid: str, customer_id: str = None) -> dict:
+    """Name, plan, status and contract from the database, so no agent depends on call order."""
+    customer, found = {}, True
+    if customer_id:
+        with T.tool_span("lookup_customer", (customer_id,)):
+            result = _account_tools.lookup_customer(customer_id)
+            T.tool_call(sid, "System", result.tool_name, result.success, result.error or "")
+        if not result.success and not result.not_found:
+            raise RuntimeError("Customer database is unavailable")
+        customer, found = result.data or {}, result.success
+    return {
+        "customer_name":  customer.get("name"),
+        "customer_found": found,
+        "customer_plan":  customer.get("plan", "unknown"),
+        "account_status": customer.get("account_status", "unknown"),
+        "contract_id":    customer.get("contract_id"),
+    }
+
+
+def load_history(conversation_id: str, customer_id: str = None) -> str:
+    """The last turns of this conversation as text, shortened."""
+    return "\n".join(f"Customer: {t['query'][:300]}\nSupport: {t['response'][:500]}"
+                     for t in repo.recent_turns(conversation_id, customer_id))
+
+
+def _history_block(state: SupportState) -> str:
+    history = state.get("history")
+    return f"=== EARLIER IN THIS CONVERSATION ===\n{history}\n\n" if history else ""
+
+
+FEATURES = ("api_access", "webhooks", "sso", "advanced_analytics", "dark_mode", "custom_roles",
+            "dedicated_support", "priority_support", "email_support", "basic_dashboard", "seats")
+_FEATURE_WORDS = [(re.compile(pattern, re.I), feature) for pattern, feature in (
+    (r"\bapi\b|rate limit", "api_access"),
+    (r"webhook", "webhooks"),
+    (r"\bsso\b|single sign|saml", "sso"),
+    (r"analytic", "advanced_analytics"),
+    (r"\bdark\b", "dark_mode"),
+    (r"\broles?\b|permission", "custom_roles"),
+    (r"dedicated support", "dedicated_support"),
+    (r"priority support", "priority_support"),
+    (r"\bseats?\b|licen[cs]|\busers?\b", "seats"),
+)]
+
+
+def _known_feature(hint: str | None, query: str) -> str | None:
+    """Map the router's wording, or else the query, to a feature in the catalogue."""
+    if hint in FEATURES:
+        return hint
+    for text in (hint, query):
+        text = (text or "").replace("_", " ").replace("-", " ")
+        for pattern, feature in _FEATURE_WORDS:
+            if pattern.search(text):
+                return feature
+    return None
+
+
+_PLACEHOLDER = re.compile(
+    r"\[((?:customer|client|user|your|agent|representative|support)\b[^\]\n]{0,30})\](?!\()", re.I)
+
+
+# The model likes look-alike characters, which break copying a ticket ID
+_PLAIN_CHARACTERS = str.maketrans({"\u2011": "-", "\u202f": " ", "\u00a0": " "})
+
+
+def _clean_reply(text: str, customer_name: str | None, ticket: dict | None) -> str:
+    """Plain characters, no template leftovers like "[Customer Name]", ticket ID always present."""
+    def value(match):
+        about_customer = re.match(r"customer|client|user", match.group(1), re.I)
+        return (customer_name or "there") if about_customer else "AgentDesk Support"
+    text = _PLACEHOLDER.sub(value, text.translate(_PLAIN_CHARACTERS)).strip()
+    if text and ticket and ticket["ticket_id"] not in text:
+        text += f"\n\nYour ticket ID is {ticket['ticket_id']}."
+    return text
+
+
+# The duration must be tied to waiting, so "customer for 2 weeks" does not count.
+_WAITING = re.compile(
+    r"(?:wait(?:ing|ed)|no (?:response|reply|answer)|without (?:a )?(?:response|reply|answer))"
+    r"\D{0,20}?(\d+)\s*(hour|day|week)s?\b", re.I)
+
+
+def _issue_date_from_query(query: str) -> str | None:
+    """Turn 'waiting 10 days' or 'no reply for 3 hours' into an ISO timestamp."""
+    m = _WAITING.search(query)
+    if not m:
+        return None
+    amount, unit = m.groups()
+    try:
+        started = datetime.now() - timedelta(**{unit.lower() + "s": int(amount)})
+    except OverflowError:
+        return None
+    return started.isoformat(timespec="seconds")
+
+
+def _resolve_issue_date(state: SupportState) -> tuple[str | None, str]:
+    """Best issue date and its source: open ticket, then the query, then the router's guess."""
+    if state.get("customer_id"):
+        ticket = _safe(state["session_id"], "ContractAgent",
+                       _contract_tools.get_unanswered_ticket, state["customer_id"])
+        if ticket:
+            return ticket["created_at"], "support_ticket"
+    stated = _issue_date_from_query(state["query"])
+    if stated:
+        return stated, "customer_statement"
+    guessed = state.get("issue_date")
+    return (guessed, "model_extracted") if guessed else (None, "none")
+
+
+def _mandatory_escalation(state: SupportState) -> tuple[str, str] | None:
+    """Business rules the LLM cannot override. Returns (issue_type, reason)."""
+    if not state.get("customer_found", True):
+        return "unknown_customer", (
+            f"Customer ID {state['customer_id']} does not exist — identity must be checked by a person.")
+    if state.get("account_status") == "suspended":
+        return "account_suspension", "Account is suspended — requires Account Management."
+    breach = state.get("sla_breach")
+    if breach:
+        source = {"support_ticket": "open support ticket",
+                  "customer_statement": "customer's stated waiting time"}[breach["source"]]
+        return "sla_violation", (
+            f"SLA of {breach['sla_hours']}h exceeded: {breach['hours_elapsed']}h elapsed "
+            f"(based on {source}).")
+    return None
 
 
 def _parse_json(raw: str) -> dict:
@@ -63,7 +216,7 @@ def _parse_json(raw: str) -> dict:
                 if depth == 0:
                     try:    return json.loads(clean[start:i+1])
                     except: break
-    return {"summary": raw[:500], "confidence": "low"}
+    return {}
 
 
 def _fmt(data) -> str:
@@ -136,6 +289,12 @@ RULES:
 3. Never call the same agent twice (list of completed agents is given).
 4. escalation is always the LAST step — call it only when all needed investigation is done.
 5. You do NOT need to call all agents — only the ones relevant to this query.
+6. feature_hint must be exactly one of these names, or null:
+   api_access, webhooks, sso, advanced_analytics, dark_mode, custom_roles,
+   dedicated_support, priority_support, email_support, basic_dashboard, seats
+7. If earlier messages are given, use them to understand a short follow-up question.
+8. issue_date is when the problem started, as an ISO datetime worked out from "Today".
+   Use null unless the customer states a date.
 
 OUTPUT: Respond ONLY with valid JSON, no markdown:
 {
@@ -163,6 +322,8 @@ def orchestrator_node(state: SupportState) -> dict:
     conflicts_txt = _fmt(state.get("conflicts", [])) if state.get("conflicts") else "None"
 
     user_msg = (
+        f"{_history_block(state)}"
+        f"Today: {datetime.now().isoformat(timespec='minutes')}\n"
         f"Customer Query: \"{state['query']}\"\n"
         f"Customer ID: {state.get('customer_id') or 'NOT PROVIDED — anonymous query'}\n\n"
         f"=== INVESTIGATION STATUS ===\n"
@@ -180,12 +341,11 @@ def orchestrator_node(state: SupportState) -> dict:
         f"Remember: pick from available agents only: {available}"
     )
 
-    raw, pt, ct, ms = chat(ROUTER_SYSTEM, user_msg, max_tokens=300)
-    T.llm_call(sid, f"OrchestratorAgent[iter={iteration}]", pt, ct, ms)
-
-    parsed    = _parse_json(raw)
-    reasoning = parsed.get("reasoning", "")
-    next_agent = parsed.get("next_agent", "").lower().strip()
+    parsed, ok = _ask(f"OrchestratorAgent[iter={iteration}]", RouterReply,
+                      ROUTER_SYSTEM, user_msg, max_tokens=500)
+    reasoning  = parsed.get("reasoning") or (
+        "" if ok else "Router LLM unavailable — keyword routing used.")
+    next_agent = str(parsed.get("next_agent") or "").lower().strip()
 
     # ── Validate: must be from available agents ────────────
     if next_agent not in available:
@@ -213,7 +373,7 @@ def orchestrator_node(state: SupportState) -> dict:
         next_agent, reasoning,
         f"OrchestratorAgent[iter={iteration}]"
     )
-    T.agent_end(sid, f"OrchestratorAgent[iter={iteration}]", time.time() - t0)
+    T.agent_end(sid, f"OrchestratorAgent[iter={iteration}]", time.time() - t0, ok)
 
     update: dict = {
         "next_agent":   next_agent,
@@ -224,6 +384,7 @@ def orchestrator_node(state: SupportState) -> dict:
             f"route[iter={iteration}]", next_agent,
             reasoning, f"OrchestratorAgent[iter={iteration}]"
         )],
+        "failed_agents": [] if ok else ["OrchestratorAgent"],
     }
 
     # First call: capture the initial reasoning for display
@@ -275,7 +436,6 @@ def account_node(state: SupportState) -> dict:
     T.agent_start(sid, "AccountAgent")
     t0 = time.time()
 
-    _account_tools.FAILURE_RATE = 0.0
     customer = _safe(sid, "AccountAgent", _account_tools.lookup_customer,       cid, fallback={})
     billing  = _safe(sid, "AccountAgent", _account_tools.get_billing_history,   cid, fallback=[])
     status   = _safe(sid, "AccountAgent", _account_tools.check_account_status,  cid, fallback={})
@@ -290,15 +450,19 @@ def account_node(state: SupportState) -> dict:
         f"Recent Billing:\n{_fmt((billing or [])[:3])}\n\n"
         f"Analyze and return your JSON finding."
     )
-    raw, pt, ct, ms = chat(ACCOUNT_SYSTEM, user_msg)
-    T.llm_call(sid, "AccountAgent", pt, ct, ms)
-    parsed = _parse_json(raw)
+    parsed, ok = _ask("AccountAgent", SpecialistReply, ACCOUNT_SYSTEM, user_msg)
 
-    summary    = parsed.get("summary", "Account data retrieved.")
+    # The database is authoritative for plan and status, never the LLM's copy.
+    plan               = (customer or {}).get("plan", "unknown")
+    account_status_val = (status or {}).get("status", "unknown")
+
+    summary    = parsed.get("summary") or (
+        f"Plan: {plan}. Status: {account_status_val}. "
+        f"Seats: {(status or {}).get('seats_used', '?')} of {(status or {}).get('seats', '?')} used."
+        if customer else "No account record found for this customer ID.")
     confidence = parsed.get("confidence", "high")
     T.finding(sid, "AccountAgent", summary, confidence)
 
-    account_status_val = parsed.get("status", (status or {}).get("status", "active"))
     should_escalate    = state.get("should_escalate", False)
     escalation_reason  = state.get("escalation_reason")
     extra_decisions    = []
@@ -313,10 +477,10 @@ def account_node(state: SupportState) -> dict:
             escalation_reason, "AccountAgent"
         ))
 
-    T.agent_end(sid, "AccountAgent", time.time() - t0)
+    T.agent_end(sid, "AccountAgent", time.time() - t0, ok)
 
     return {
-        "customer_plan":    parsed.get("plan",   (customer or {}).get("plan",   "unknown")),
+        "customer_plan":    plan,
         "account_status":   account_status_val,
         "contract_id":      (customer or {}).get("contract_id"),
         "should_escalate":  should_escalate,
@@ -328,6 +492,7 @@ def account_node(state: SupportState) -> dict:
         }, confidence)],
         "decisions": extra_decisions,
         "completed_agents": ["AccountAgent"],
+        "failed_agents": [] if ok else ["AccountAgent"],
     }
 
 
@@ -341,8 +506,10 @@ Use ONLY this data — do not invent anything.
 
 TASK:
 1. State whether the requested feature is available on the customer's plan.
+   If the plan is "unknown", say which plans include it. Never say it is unavailable.
 2. If available: give exact setup steps from the documentation.
-3. If NOT available: state clearly which plan includes it.
+3. If NOT available: state clearly which plan includes it, from available_by_plan.
+   The only plans are starter, pro and enterprise.
 4. Report any rate limits or caps exactly as in the data.
 5. Flag documentation conflicts.
 
@@ -360,59 +527,71 @@ Respond ONLY with valid JSON, no markdown:
 }"""
 
 
+def _api_limit(plan: dict) -> str:
+    if not plan.get("api_access"):
+        return "no API access"
+    return str(plan.get("api_rate_limit") or "unlimited")
+
+
+# Only a question about limits or documentation is about the wrong marketing claim
+_LIMIT_QUESTION = re.compile(r"unlimited|limit|1[,.]?000|\bdocs?\b|documentation|marketing", re.I)
+
+
 def feature_node(state: SupportState) -> dict:
     sid  = state["session_id"]
-    plan = state.get("customer_plan") or "starter"
-    hint = state.get("feature_hint")
-
-    if not hint:
-        q = state["query"].lower()
-        if "dark" in q:                      hint = "dark_mode"
-        elif "api" in q:                     hint = "api_access"
-        elif "analytic" in q:                hint = "advanced_analytics"
-        elif "sso" in q or "sign-on" in q:   hint = "sso"
-        elif "webhook" in q:                 hint = "webhooks"
-        elif "seat" in q or "user" in q:     hint = "seats"
-        else:                                hint = "dark_mode"
+    plan = state.get("customer_plan") or "unknown"
+    hint = _known_feature(state.get("feature_hint"), state["query"])
 
     T.agent_start(sid, "FeatureAgent")
     t0 = time.time()
 
-    _feature_tools.FAILURE_RATE = 0.0
     matrix = _safe(sid, "FeatureAgent", _feature_tools.get_feature_matrix, fallback={})
-    doc    = _safe(sid, "FeatureAgent", _feature_tools.get_feature_documentation, hint, fallback={}) if hint != "seats" else {}
-    config = _safe(sid, "FeatureAgent", _feature_tools.validate_configuration, hint, plan, fallback={}) if hint != "seats" else {}
-    limits = _safe(sid, "FeatureAgent", _feature_tools.check_feature_limits, hint, plan, fallback={}) if hint != "seats" else {}
+    doc    = _safe(sid, "FeatureAgent", _feature_tools.get_feature_documentation, hint, fallback={}) if hint and hint != "seats" else {}
+    if not hint:
+        config = {"message": "The question does not name a feature in the catalogue. "
+                             "Do not say that a feature is unavailable."}
+        limits = {}
+    elif hint == "seats":
+        config = {"message": "Seat limits by plan: " + ", ".join(
+            f"{p} {f.get('seats_limit') or 'unlimited'}" for p, f in (matrix or {}).items()) + "."}
+        limits = {}
+    elif plan in (matrix or {}):
+        config = _safe(sid, "FeatureAgent", _feature_tools.validate_configuration, hint, plan, fallback={})
+        limits = _safe(sid, "FeatureAgent", _feature_tools.check_feature_limits, hint, plan, fallback={})
+    else:
+        # Plan not known: report every plan instead of claiming "not available".
+        config = {"feature": hint, "message": "Customer plan is not known. Availability by plan is listed."}
+        limits = {}
+    if hint and hint != "seats":
+        config = {**(config or {}), "available_by_plan": {
+            p: bool(f.get(hint)) for p, f in (matrix or {}).items()}}
 
-    starter_f    = (matrix or {}).get("starter", {})
-    pro_f        = (matrix or {}).get("pro", {})
-    enterprise_f = (matrix or {}).get("enterprise", {})
 
     user_msg = (
         f"Customer Query: \"{state['query']}\"\n"
-        f"Customer Plan : {plan} | Feature: {hint}\n\n"
+        f"Customer Plan : {plan} | Feature: {hint or 'not identified'}\n\n"
         f"=== REAL FEATURE DATA ===\n"
         f"Plan matrix ({plan}):\n{_fmt((matrix or {}).get(plan, {}))}\n\n"
         f"Documentation:\n{_fmt(doc)}\n\n"
         f"Config validation:\n{_fmt(config)}\n\n"
         f"Limits:\n{_fmt(limits)}\n\n"
         f"Cross-plan reference:\n"
-        f"  Starter : api_rate_limit={starter_f.get('api_rate_limit')}, seats={starter_f.get('seats_limit')}\n"
-        f"  Pro     : api_rate_limit={pro_f.get('api_rate_limit')}, seats={pro_f.get('seats_limit')}\n"
-        f"  Enterprise: api_rate_limit={enterprise_f.get('api_rate_limit')}, seats={enterprise_f.get('seats_limit')}\n\n"
+        + "".join(f"  {p}: API calls per month={_api_limit(f)}, seats={f.get('seats_limit') or 'unlimited'}\n"
+                  for p, f in (matrix or {}).items()) + "\n"
         f"Previous findings:\n{_prev_findings_text(state)}\n\n"
         f"Analyze and return your JSON finding."
     )
-    raw, pt, ct, ms = chat(FEATURE_SYSTEM, user_msg)
-    T.llm_call(sid, "FeatureAgent", pt, ct, ms)
-    parsed = _parse_json(raw)
+    parsed, ok = _ask("FeatureAgent", SpecialistReply, FEATURE_SYSTEM, user_msg)
 
-    summary    = parsed.get("summary", "Feature investigation complete.")
+    summary    = parsed.get("summary") or " ".join(filter(None, [
+        f"Feature: {hint or 'not identified'}.", (config or {}).get("message"),
+        _fmt(config["available_by_plan"]) if "available_by_plan" in (config or {}) else None,
+        f"Setup: {doc['setup']}" if (doc or {}).get("setup") else None]))
     confidence = parsed.get("confidence", "high")
     T.finding(sid, "FeatureAgent", summary, confidence)
 
     new_conflicts = []
-    if hint == "api_access" and plan == "pro":
+    if hint == "api_access" and plan == "pro" and _LIMIT_QUESTION.search(state["query"]):
         note = (doc or {}).get("note", "") if isinstance(doc, dict) else ""
         if "1,000" in note or "1000" in note:
             c = _conflict(
@@ -424,7 +603,7 @@ def feature_node(state: SupportState) -> dict:
             T.conflict(sid, c["source_a"], c["source_b"],
                        c["description"], c["resolution"])
 
-    T.agent_end(sid, "FeatureAgent", time.time() - t0)
+    T.agent_end(sid, "FeatureAgent", time.time() - t0, ok)
 
     return {
         "findings": [_finding("FeatureAgent", summary, {
@@ -436,6 +615,7 @@ def feature_node(state: SupportState) -> dict:
         }, confidence)],
         "conflicts": new_conflicts,
         "completed_agents": ["FeatureAgent"],
+        "failed_agents": [] if ok else ["FeatureAgent"],
     }
 
 
@@ -477,15 +657,14 @@ def contract_node(state: SupportState) -> dict:
     if not contract_id:
         return {
             "findings": [_finding("ContractAgent",
-                "No contract_id in state — AccountAgent must run first.", {}, "low")],
+                "No contract found for this customer.", {}, "low")],
             "completed_agents": ["ContractAgent"],
         }
 
     T.agent_start(sid, "ContractAgent")
     t0 = time.time()
 
-    _contract_tools.FAILURE_RATE = 0.0
-    issue_date = state.get("issue_date")
+    issue_date, date_source = _resolve_issue_date(state)
     contract = _safe(sid, "ContractAgent", _contract_tools.lookup_contract,       contract_id, fallback={})
     terms    = _safe(sid, "ContractAgent", _contract_tools.get_contract_terms,    contract_id, fallback={})
     features = _safe(sid, "ContractAgent", _contract_tools.get_included_features, contract_id, fallback=[])
@@ -502,15 +681,21 @@ def contract_node(state: SupportState) -> dict:
         f"Contract:\n{_fmt(contract)}\n\n"
         f"Terms:\n{_fmt(terms)}\n\n"
         f"Included features: {_fmt(features)}\n\n"
-        f"SLA check (issue_date={issue_date or 'not provided'}):\n{_fmt(sla_check)}\n\n"
+        f"SLA check (issue_date={issue_date or 'not provided'}, source={date_source}):\n{_fmt(sla_check)}\n\n"
         f"Previous findings:\n{_prev_findings_text(state)}\n\n"
         f"Analyze and return your JSON finding."
     )
-    raw, pt, ct, ms = chat(CONTRACT_SYSTEM, user_msg)
-    T.llm_call(sid, "ContractAgent", pt, ct, ms)
-    parsed = _parse_json(raw)
+    parsed, ok = _ask("ContractAgent", ContractReply, CONTRACT_SYSTEM, user_msg)
 
-    summary    = parsed.get("summary", "Contract reviewed.")
+    # Only a verified ticket or the customer's own words may force an escalation.
+    sla_breach = None
+    if sla_check.get("violated") and date_source != "model_extracted":
+        sla_breach = {**sla_check, "source": date_source}
+
+    summary    = parsed.get("summary") or (
+        f"Contract {contract_id}: SLA {(terms or {}).get('sla_response_hours', '?')}h. "
+        + (f"{sla_check['hours_elapsed']}h elapsed, violated: {sla_check['violated']}."
+           if sla_check else "No issue date, so SLA compliance was not checked."))
     confidence = parsed.get("confidence", "high")
     T.finding(sid, "ContractAgent", summary, confidence)
 
@@ -528,7 +713,7 @@ def contract_node(state: SupportState) -> dict:
             escalation_reason, "ContractAgent"
         ))
 
-    T.agent_end(sid, "ContractAgent", time.time() - t0)
+    T.agent_end(sid, "ContractAgent", time.time() - t0, ok)
 
     return {
         "findings": [_finding("ContractAgent", summary, {
@@ -539,7 +724,9 @@ def contract_node(state: SupportState) -> dict:
         "decisions":          extra_decisions,
         "should_escalate":   should_escalate,
         "escalation_reason": escalation_reason,
+        "sla_breach":        sla_breach,
         "completed_agents":  ["ContractAgent"],
+        "failed_agents":     [] if ok else ["ContractAgent"],
     }
 
 
@@ -557,6 +744,10 @@ ESCALATION TRIGGERS:
 - Product bug confirmed             → YES, P2, Engineering
 - Billing failure or dispute        → YES, P2, Finance
 - Onboarding 10+ users              → YES, P2, Onboarding
+- Needs more seats than the account has, or already uses more than it has
+  (only when the customer asks about seats, users or licences) → YES, P2, Onboarding
+- Our documentation gave the customer wrong information (see CONFLICTS)
+                                    → YES, P3, Product (issue_type documentation_error)
 - Simple feature question           → NO escalation
 - Plan upgrade needed               → NO escalation
 
@@ -565,7 +756,7 @@ Respond ONLY with valid JSON, no markdown:
   "should_escalate": false,
   "priority": null,
   "team": null,
-  "issue_type": "general_inquiry",
+  "issue_type": "sla_violation|billing_dispute|technical_bug|account_suspension|feature_request|general_inquiry|onboarding|documentation_error",
   "reason": "Why this decision, referencing specific findings.",
   "customer_message": "Warm, helpful message for the customer.",
   "confidence": "high"
@@ -594,35 +785,42 @@ def escalation_node(state: SupportState) -> dict:
         f"  reason: {state.get('escalation_reason') or 'None'}\n\n"
         f"Make the final escalation decision."
     )
-    raw, pt, ct, ms = chat(ESCALATION_SYSTEM, user_msg)
-    T.llm_call(sid, "EscalationAgent", pt, ct, ms)
-    parsed = _parse_json(raw)
+    parsed, ok = _ask("EscalationAgent", EscalationReply, ESCALATION_SYSTEM, user_msg)
+
+    mandatory = _mandatory_escalation(state)
+    if mandatory:
+        issue_type, reason = mandatory
+        parsed = {**parsed, "should_escalate": True, "issue_type": issue_type,
+                  "reason": reason, "priority": None}
+    elif not ok:
+        parsed = {"should_escalate": True, "issue_type": "default", "confidence": "low",
+                  "reason": "Automatic escalation decision unavailable — needs human review."}
 
     ticket_data = None
     if parsed.get("should_escalate"):
-        _escalation_tools.FAILURE_RATE = 0.0
-        issue_type = parsed.get("issue_type", "general_inquiry")
+        issue_type = parsed.get("issue_type") or "general_inquiry"
         routing = _safe(sid, "EscalationAgent",
                         _escalation_tools.get_escalation_routing, issue_type,
-                        fallback={"team": "Support Tier 2", "priority": "P2"}) or {}
+                        fallback={"team": "Support Tier 2", "priority": "P2"})
+        priority = parsed.get("priority")
+        if priority not in VALID_PRIORITIES:
+            priority = routing["priority"]
         ticket = _safe(sid, "EscalationAgent",
                        _escalation_tools.create_escalation_ticket,
-                       parsed.get("reason", "Escalation required"),
-                       parsed.get("priority", routing.get("priority", "P2")),
+                       parsed.get("reason") or "Escalation required",
+                       priority,
                        {"session_id": sid, "customer_id": state.get("customer_id"),
                         "query": state["query"]},
+                       routing["team"],
                        fallback=None)
         if ticket:
             ticket_data = ticket
             _safe(sid, "EscalationAgent",
                   _escalation_tools.notify_support_team, ticket["ticket_id"], fallback=None)
-            _safe(sid, "EscalationAgent",
-                  _escalation_tools.log_escalation_reason,
-                  ticket["ticket_id"], parsed.get("reason", ""), fallback=None)
             T.escalation(sid, ticket["ticket_id"],
-                         parsed.get("priority", "P2"),
-                         parsed.get("reason", ""),
-                         routing.get("team", "Support"))
+                         priority,
+                         parsed.get("reason") or "",
+                         routing["team"])
 
     decision_str = "escalate" if parsed.get("should_escalate") else "resolve"
     T.finding(sid, "EscalationAgent",
@@ -630,7 +828,7 @@ def escalation_node(state: SupportState) -> dict:
               parsed.get("confidence", "high"))
     T.decision(sid, "final_escalation", decision_str,
                parsed.get("reason", ""), "EscalationAgent")
-    T.agent_end(sid, "EscalationAgent", time.time() - t0)
+    T.agent_end(sid, "EscalationAgent", time.time() - t0, ok)
 
     return {
         "should_escalate":   parsed.get("should_escalate", False),
@@ -643,6 +841,7 @@ def escalation_node(state: SupportState) -> dict:
         "decisions": [_decision("final_escalation", decision_str,
                                 parsed.get("reason", ""), "EscalationAgent")],
         "completed_agents": ["EscalationAgent"],
+        "failed_agents": [] if ok else ["EscalationAgent"],
     }
 
 
@@ -661,6 +860,10 @@ Write a response that:
 5. If escalated — mention the ticket ID and what happens next.
 6. Do NOT mention agent names or internal systems.
 7. Be warm, professional, and concise.
+8. Greet the customer by the given name. If no name is given, use a greeting without a name.
+9. Never write placeholders in square brackets. Sign as "AgentDesk Support".
+10. The only plans are Starter, Pro and Enterprise. Never name another plan.
+11. Promise only what the findings support. Do not invent prices, dates or credits.
 
 Write ONLY the customer-facing message — no JSON, no headers."""
 
@@ -677,6 +880,8 @@ def synthesis_node(state: SupportState) -> dict:
                       f"Priority: {ticket.get('priority')}")  if ticket else "No ticket."
 
     user_msg = (
+        f"{_history_block(state)}"
+        f"Customer name: {state.get('customer_name') or 'not known'}\n"
         f"Customer Query: \"{state['query']}\"\n\n"
         f"Agent findings:\n{findings_text}\n\n"
         f"Conflicts resolved:\n{conflicts_text}\n\n"
@@ -684,8 +889,88 @@ def synthesis_node(state: SupportState) -> dict:
         f"{ticket_info}\n\n"
         f"Write the final customer-facing support response."
     )
-    raw, pt, ct, ms = chat(SYNTHESIS_SYSTEM, user_msg, max_tokens=800)
-    T.llm_call(sid, "OrchestratorAgent[synthesis]", pt, ct, ms)
-    T.agent_end(sid, "OrchestratorAgent[synthesis]", time.time() - t0)
+    response = ""
+    try:
+        raw, *_ = chat(SYNTHESIS_SYSTEM, user_msg, max_tokens=800)
+        response = _clean_reply(raw or "", state.get("customer_name"), ticket)
+    except Exception as e:
+        logger.error(f"[synthesis] LLM call failed: {e}")
+    ok = bool(response)
+    if not ok:
+        response = (
+            f"Thank you for contacting us. Your case has been passed to our support team. "
+            f"Your ticket ID is {ticket['ticket_id']}." if ticket else
+            "Thank you for contacting us. We couldn't prepare a full answer right now. "
+            "Please try again in a few minutes.")
+    T.agent_end(sid, "OrchestratorAgent[synthesis]", time.time() - t0, ok)
 
-    return {"final_response": raw.strip()}
+    return {"final_response": response,
+            "failed_agents": [] if ok else ["SynthesisAgent"]}
+
+
+# ─────────────────────────────────────────────────────────────
+# NODE 7 — GUARDRAILS
+# ─────────────────────────────────────────────────────────────
+
+def guardrails_node(state: SupportState) -> dict:
+    """
+    Gateway security check. Runs pre-execution on every query.
+    If flagged, escalates to Security P1 and ends the run.
+    If the check itself fails, the query is stopped too (fail closed).
+    """
+    from monitoring.guardrails import GuardrailEngine
+    
+    sid = state["session_id"]
+    query = state["query"]
+    
+    T.agent_start(sid, "GuardrailsAgent")
+    t0 = time.time()
+    
+    guard_res = GuardrailEngine.check_query(query, state.get("history", ""))
+    
+    available = guard_res["available"]
+    T.agent_end(sid, "GuardrailsAgent", time.time() - t0, available)
+
+    if not available:
+        reason = "Security check unavailable — query was not processed."
+        T.decision(sid, "input_guardrail", "stopped", reason, "GuardrailsAgent")
+        return {
+            "final_response": GUARDRAIL_UNAVAILABLE_MESSAGE,
+            "decisions": [_decision("input_guardrail", "stopped", reason, "GuardrailsAgent")],
+            "completed_agents": ["GuardrailsAgent"],
+            "failed_agents": ["GuardrailsAgent"],
+        }
+
+    if not guard_res["is_safe"]:
+        violation = guard_res["violated_category"]
+        reason = guard_res["reasoning"]
+        
+        # Log finding and decision metadata to state
+        finding = _finding(
+            "GuardrailsAgent",
+            f"Security violation detected: {violation}. Reasoning: {reason}",
+            {"violated_category": violation}, "high")
+        decision = _decision(
+            "input_guardrail", "unsafe_block",
+            f"Query flagged for {violation}: {reason}", "GuardrailsAgent")
+        
+        ticket = _safe(sid, "GuardrailsAgent", _escalation_tools.create_escalation_ticket,
+                       f"Input Guardrail Blocked (Category: {violation}). Details: {reason}", "P1",
+                       {"session_id": sid, "customer_id": state.get("customer_id"), "query": query},
+                       "Security Compliance", "SEC")
+
+        # Log to tracer
+        T.decision(sid, "input_guardrail", "unsafe_block", f"Flagged for {violation}", "GuardrailsAgent")
+        
+        return {
+            "final_response": GUARDRAIL_BLOCKED_MESSAGE,
+            "should_escalate": True,
+            "escalation_reason": f"Security Guardrails Blocked (Category: {violation})",
+            "escalation_ticket": ticket,
+            "findings": [finding],
+            "decisions": [decision],
+            "completed_agents": ["GuardrailsAgent"],
+        }
+        
+    return {}
+

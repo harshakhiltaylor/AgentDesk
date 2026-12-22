@@ -237,9 +237,9 @@ export default function Sidebar({
           }}>
             {[
               ['Orchestration', 'LangGraph'],
-              ['LLM', 'LLaMA-3.3-70B'],
+              ['LLM', 'GPT-OSS 120B'],
               ['Provider', 'Groq'],
-              ['Observability', 'Langfuse'],
+              ['Observability', 'OpenTelemetry'],
               ['Backend', 'Flask'],
             ].map(([k, v], i, arr) => (
               <div key={k} style={{

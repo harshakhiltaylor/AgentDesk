@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ArrowLeft, MessageSquare, Send, Loader2, Bot,
@@ -8,7 +8,7 @@ import Sidebar from '../components/Sidebar'
 import InvestigationProgress from '../components/InvestigationProgress'
 import ResultsPanel from '../components/ResultsPanel'
 import KnowledgeBasePanel from '../components/KnowledgeBasePanel'
-import { Customer, InvestigationResult, postQuery } from '../lib/api'
+import { Customer, InvestigationResult, streamQuery } from '../lib/api'
 
 export default function DashboardPage() {
   const navigate = useNavigate()
@@ -18,46 +18,51 @@ export default function DashboardPage() {
   const [query, setQuery] = useState('')
   const [activeView, setActiveView] = useState<'console' | 'knowledge'>('console')
   const [isLoading, setIsLoading] = useState(false)
-  const [step, setStep] = useState(0)
+  const [steps, setSteps] = useState<string[]>([])
+  const [conversationId, setConversationId] = useState<string | null>(null)
   const [elapsed, setElapsed] = useState(0)
   const [result, setResult] = useState<InvestigationResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [charCount, setCharCount] = useState(0)
 
-  const stepTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const startTimeRef = useRef<number>(0)
 
   const handleSelectScenario = (key: string | null, q: string) => {
     setSelectedScenario(key)
+    setConversationId(null)
     setQuery(q)
     setCharCount(q.length)
     setResult(null)
     setError(null)
   }
 
+  // A new customer means a new conversation
+  const handleSelectCustomer = (customer: Customer | null) => {
+    setSelectedCustomer(customer)
+    setConversationId(null)
+  }
+
   const handleInvestigate = async () => {
     if (!query.trim() || isLoading) return
     setIsLoading(true)
-    setStep(0)
+    setSteps([])
     setResult(null)
     setError(null)
     startTimeRef.current = Date.now()
-    stepTimerRef.current = setInterval(() => setStep(s => s + 1), 1900)
 
     try {
-      const res = await postQuery(query, selectedCustomer?.id ?? null)
+      const res = await streamQuery(query, selectedCustomer?.id ?? null, conversationId,
+        agent => setSteps(s => [...s, agent]))
       setResult(res)
+      setConversationId(res.conversation_id ?? null)
       if (!res.success) setError(res.error ?? 'Investigation failed')
       setElapsed(Math.round((Date.now() - startTimeRef.current) / 100) / 10)
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Connection error — is the Flask backend running?')
     } finally {
-      if (stepTimerRef.current) clearInterval(stepTimerRef.current)
       setIsLoading(false)
     }
   }
-
-  useEffect(() => () => { if (stepTimerRef.current) clearInterval(stepTimerRef.current) }, [])
 
   const canInvestigate = !isLoading && query.trim().length > 0
   const canClear = !isLoading && (query.trim().length > 0 || !!result || !!error)
@@ -68,7 +73,8 @@ export default function DashboardPage() {
     setResult(null)
     setError(null)
     setSelectedScenario(null)
-    setStep(0)
+    setSteps([])
+    setConversationId(null)
   }
 
   const handleAskQuestion = (q: string) => {
@@ -77,6 +83,7 @@ export default function DashboardPage() {
     setResult(null)
     setError(null)
     setSelectedScenario(null)
+    setConversationId(null)
     setActiveView('console')
   }
 
@@ -84,7 +91,7 @@ export default function DashboardPage() {
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden', background: 'var(--bg-base)' }}>
       <Sidebar
         selectedCustomer={selectedCustomer}
-        onSelectCustomer={setSelectedCustomer}
+        onSelectCustomer={handleSelectCustomer}
         selectedScenario={selectedScenario}
         onSelectScenario={handleSelectScenario}
         activeView={activeView}
@@ -116,7 +123,7 @@ export default function DashboardPage() {
             </h1>
             <div style={{ width: 1, height: 18, background: 'var(--border-subtle)' }} />
             <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-              LangGraph · Groq LLaMA-3.3-70B · Langfuse
+              LangGraph · Groq GPT-OSS 120B · OpenTelemetry
             </span>
           </div>
 
@@ -264,6 +271,11 @@ export default function DashboardPage() {
                         <Zap size={10} /> ⌘↵ to run
                       </span>
                     )}
+                    {conversationId && !isLoading && (
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        Follow-up: earlier messages are remembered. Clear starts over.
+                      </span>
+                    )}
                   </div>
 
                   {!selectedCustomer && (
@@ -288,7 +300,7 @@ export default function DashboardPage() {
               </div>
 
               {/* ── Progress ─────────────────────────────────────── */}
-              <InvestigationProgress isLoading={isLoading} step={step} />
+              <InvestigationProgress isLoading={isLoading} steps={steps} />
 
               {/* ── Error ───────────────────────────────────────── */}
               {error && !isLoading && (
@@ -359,7 +371,7 @@ export default function DashboardPage() {
           borderTop: '1px solid var(--border-subtle)', background: 'var(--bg-surface)', flexShrink: 0,
         }}>
           <p style={{ fontSize: 11, color: 'var(--text-muted)', letterSpacing: '0.04em' }}>
-            AgentDesk &nbsp;·&nbsp; LangGraph + Groq (LLaMA-3.3-70B) + Langfuse + Flask
+            AgentDesk &nbsp;·&nbsp; LangGraph + Groq (GPT-OSS 120B) + OpenTelemetry + Flask
           </p>
         </footer>
       </div>
