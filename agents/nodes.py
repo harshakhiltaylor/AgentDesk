@@ -22,6 +22,7 @@ from datetime import datetime, timedelta
 from pydantic import BaseModel
 
 from memory.graph_state import SupportState
+from agents.app_pages import invented_pages, without_invented_pages
 from agents.llm_client import chat, note_failure
 from agents.schemas import ContractReply, EscalationReply, RouterReply, SpecialistReply
 from database import repository as repo
@@ -865,8 +866,32 @@ Write a response that:
 9. Never write placeholders in square brackets. Sign as "AgentDesk Support".
 10. The only plans are Starter, Pro and Enterprise. Never name another plan.
 11. Promise only what the findings support. Do not invent prices, dates or credits.
+12. Name an app page, menu or button only if it is in "App pages that exist". For anything
+    without a page, ask the customer to reply to this message, or refer to the ticket. Do not talk
+    about missing pages, unless the customer asks where to find one.
 
 Write ONLY the customer-facing message — no JSON, no headers."""
+
+
+def _only_real_pages(reply: str, docs: list[dict], state: SupportState, user_msg: str) -> str:
+    """Ask once for a rewrite if the reply names pages that do not exist, then cut what is left."""
+    name, ticket, query = state.get("customer_name"), state.get("escalation_ticket"), state["query"]
+    invented = invented_pages(reply, docs, query)
+    if not invented:
+        return reply
+    logger.warning(f"[synthesis] Reply named pages that do not exist: {invented}")
+    try:
+        raw, *_ = chat(SYNTHESIS_SYSTEM, (
+            f"{user_msg}\n\nYour draft:\n{reply}\n\n"
+            f"These pages do not exist: {'; '.join(invented)}. Rewrite the draft without them. "
+            f"Do not describe other pages, icons or buttons instead: ask the customer to reply to this message."), max_tokens=800)
+        reply = _clean_reply(raw or "", name, ticket) or reply
+    except Exception as e:
+        logger.error(f"[synthesis] Rewrite failed: {e}")
+    reply = without_invented_pages(reply, docs, query)
+    if not reply:
+        raise ValueError("the reply only named pages that do not exist")
+    return _clean_reply(reply, name, ticket)
 
 
 def synthesis_node(state: SupportState) -> dict:
@@ -879,6 +904,9 @@ def synthesis_node(state: SupportState) -> dict:
     ticket         = state.get("escalation_ticket")
     ticket_info    = (f"Escalation ticket: {ticket['ticket_id']}, "
                       f"Priority: {ticket.get('priority')}")  if ticket else "No ticket."
+    docs  = _safe(sid, "SynthesisAgent", _feature_tools.list_documentation, fallback=[])
+    pages = "\n".join(f"- {d['name']}: {d['setup']}" for d in docs) or "None"
+    pages += "\n- Upgrades, billing, seats, usage: no page. Our team does this when the customer replies to this message."
 
     user_msg = (
         f"{_history_block(state)}"
@@ -888,14 +916,16 @@ def synthesis_node(state: SupportState) -> dict:
         f"Conflicts resolved:\n{conflicts_text}\n\n"
         f"Escalation: {'YES — ' + (state.get('escalation_reason') or '') if state.get('should_escalate') else 'NO'}\n"
         f"{ticket_info}\n\n"
+        f"App pages that exist:\n{pages}\n\n"
         f"Write the final customer-facing support response."
     )
     response = ""
     try:
         raw, *_ = chat(SYNTHESIS_SYSTEM, user_msg, max_tokens=800)
-        response = _clean_reply(raw or "", state.get("customer_name"), ticket)
-        if not response:
+        reply = _clean_reply(raw or "", state.get("customer_name"), ticket)
+        if not reply:
             raise ValueError("the reply was empty")
+        response = _only_real_pages(reply, docs, state, user_msg) if docs else reply
     except Exception as e:
         logger.error(f"[synthesis] LLM call failed: {e}")
         note_failure(e)
