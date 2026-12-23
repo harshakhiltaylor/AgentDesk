@@ -163,6 +163,14 @@ The site and the console were redesigned around one idea: each agent has its own
 - Works on phones. Motion can be paused, and stays off when the system asks for reduced motion.
 - `portrait.webp`, `mountain.webp`, `moon.webp` and `sky.webp` came with the design from 21st.dev. Confirm their licence before commercial use.
 
+## Invented app pages
+
+Replies sent customers to pages that do not exist, such as "Settings → Developer → API Usage" or "Billing > Upgrade Plan". The reply writer was asked for next steps but was never told which pages exist.
+
+- It now gets the setup steps from the feature docs, and may only name pages from them.
+- `agents/app_pages.py` checks every reply. A bad one is rewritten once. If that does not help, the sentence is cut, or the whole list of steps is replaced by a request to reply.
+- The check covers menu paths ("A → B"), named pages ("the Billing page"), named buttons ("click Upgrade Now") and places ("upper-right corner"). Unusual wording can still slip through.
+
 ## Still open
 
 - [ ] Rerun the live evals when the Groq limit has reset: `python -m evals.runner --ids 6,7,8,9,10,11,12`

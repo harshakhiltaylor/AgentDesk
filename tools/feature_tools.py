@@ -19,6 +19,9 @@ class FeatureTools(BaseTool):
                 "setup": "Contact support."}
         return self._call("get_feature_documentation", _inner)
 
+    def list_documentation(self) -> ToolResult:
+        return self._call("list_documentation", repo.list_feature_docs)
+
     def validate_configuration(self, feature: str, plan: str) -> ToolResult:
         def _inner():
             available = bool(repo.get_feature_matrix().get(plan, {}).get(feature, False))
