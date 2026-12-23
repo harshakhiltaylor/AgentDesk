@@ -161,7 +161,7 @@ The site and the console were redesigned around one idea: each agent has its own
 - The console shows the reply first. When an agent could not finish, it says why (for example "The daily Groq limit is used up") and what to do.
 - Docs are at `/app/docs`, with search and ready-made questions. Feature docs and plan limits come from `GET /api/knowledge`, the same database rows the agents read.
 - Works on phones. Motion can be paused, and stays off when the system asks for reduced motion.
-- `portrait.webp`, `mountain.webp`, `moon.webp` and `sky.webp` came with the design from 21st.dev. Confirm their licence before commercial use.
+- `portrait.webp`, `moon.webp` and `sky.webp` came with the design from 21st.dev. Confirm their licence before commercial use.
 
 ## Invented app pages
 

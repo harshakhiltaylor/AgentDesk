@@ -29,9 +29,7 @@
 .oh .path { position: absolute; width: 684px; height: 684px; left: -342px; top: -342px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgb(30 30 30 / .15); clip-path: inset(0 0 50% 0); transform: translateY(-52px) rotateX(90deg); }
 .oh .st { position: absolute; overflow: hidden; }
 .oh .pn { position: absolute; left: 0; top: 0; border-radius: 14px; overflow: hidden; }
-.oh .pn.glass { background: linear-gradient(100deg, #efefed, #f8f8f7 42%, #e3e3e1); box-shadow: inset 0 0 0 1px #fff, inset 0 -14px 24px rgb(0 0 0 / .04); }
-.oh .pn.tile { background: #ccc center/cover no-repeat; box-shadow: inset 0 0 0 2px rgb(255 255 255 / .6); }
-.oh .pn.drk { background: linear-gradient(90deg, #2c2c2c, #8d8d8d 65%, #d9d9d7); }
+.oh .pn { background: linear-gradient(100deg, #efefed, #f8f8f7 42%, #e3e3e1); box-shadow: inset 0 0 0 1px #fff, inset 0 -14px 24px rgb(0 0 0 / .04); }
 .oh .ct { position: absolute; inset: 0; transition: opacity .35s; }
 .oh .bk .ct { opacity: 0; }
 .oh .bk .pn { background: #ebebe9 !important; box-shadow: none; }
