@@ -4,9 +4,6 @@ import { ArrowDown, ArrowRight, Pause, Play } from 'lucide-react'
 import { AGENTS, type AgentKey } from '@/lib/agents'
 import AgentChip from '@/components/AgentChip'
 import portrait from '@/assets/hero/portrait.webp'
-import mountain from '@/assets/hero/mountain.webp'
-import moon from '@/assets/hero/moon.webp'
-import sky from '@/assets/hero/sky.webp'
 import './orbit-cards-hero.css'
 
 /*
@@ -21,46 +18,30 @@ const MAX_STEP = 3.4   // degrees covered by one flat slice
 const RAD = Math.PI / 180
 
 interface Panel {
+  agent: AgentKey
+  note: string
   angle: number
   arc: number
   y: number
   h: number
-  agent?: AgentKey
-  note?: string
-  image?: string
-  position?: string
-  look?: 'glass' | 'drk'
 }
 
+/** One card per agent, spread evenly and alternating between a high and a low row. */
 const PANELS: Panel[] = [
-  { angle: -18.1, arc: 33.5, y: -34.3, h: 84.2, agent: 'OrchestratorAgent', note: 'Decides who looks next.', image: sky },
-  { angle: -4.9, arc: 29.2, y: 102, h: 74.5, agent: 'AccountAgent', note: 'Plan, billing, seats.' },
-  { angle: 47.3, arc: 38.9, y: 43.6, h: 74.1, agent: 'FeatureAgent', note: 'What each plan includes.' },
-  { angle: -41.5, arc: 29.6, y: 86.4, h: 89.7, image: mountain, position: '50% 40%' },
-  { angle: 44.3, arc: 29, y: 157.6, h: 75.6, image: moon, position: '70% 100%' },
-  { angle: -103.8, arc: 29, y: -30, h: 92, agent: 'ContractAgent', note: 'Terms and SLA.' },
-  { angle: 112.6, arc: 20.8, y: -22, h: 90, look: 'drk' },
-  { angle: -105.2, arc: 21, y: 90.9, h: 73, image: sky, position: '50% 40%' },
-  { angle: -127.3, arc: 16, y: 72.5, h: 78, look: 'glass' },
-  { angle: 115.5, arc: 30, y: 120, h: 70, agent: 'EscalationAgent', note: 'Calls in a person.' },
-  { angle: 150, arc: 30, y: -30, h: 92, agent: 'GuardrailsAgent', note: 'Checks the request.' },
-  { angle: 178, arc: 26, y: 70, h: 84, image: mountain, position: '50% 40%' },
-  { angle: -150, arc: 22, y: -25, h: 100, look: 'glass' },
-  { angle: -175, arc: 18, y: 150, h: 50, look: 'glass' },
+  { agent: 'OrchestratorAgent', note: 'Decides who looks next.', angle: -18, arc: 33.5, y: -34, h: 84 },
+  { agent: 'AccountAgent', note: 'Plan, billing, seats.', angle: 33, arc: 30, y: 98, h: 76 },
+  { agent: 'FeatureAgent', note: 'What each plan includes.', angle: 85, arc: 34, y: -12, h: 80 },
+  { agent: 'EscalationAgent', note: 'Calls in a person.', angle: 136, arc: 30, y: 108, h: 76 },
+  { agent: 'ContractAgent', note: 'Terms and SLA.', angle: -172, arc: 30, y: -30, h: 84 },
+  { agent: 'GuardrailsAgent', note: 'Checks the request.', angle: -121, arc: 31, y: 100, h: 76 },
+  { agent: 'SynthesisAgent', note: 'Writes the answer.', angle: -69, arc: 30, y: 44, h: 78 },
 ]
 
 function PanelFace({ panel, width }: { panel: Panel; width: number }) {
-  const { agent, note, image, position, look, h } = panel
-  const style: CSSProperties = { width, height: h }
-  if (!agent) {
-    if (image) Object.assign(style, { backgroundImage: `url(${image})`, backgroundPosition: position })
-    return <div className={`pn ${image ? 'tile' : look}`} style={style} />
-  }
-  if (image) style.background =
-    `linear-gradient(90deg, rgb(251 251 250 / .96) 38%, rgb(251 251 250 / .3)), url(${image}) center/cover`
+  const { agent, note, h } = panel
   const { name, icon } = AGENTS[agent]
   return (
-    <div className="pn glass" style={style}>
+    <div className="pn" style={{ width, height: h }}>
       <div className="ct">
         <img src={icon} alt="" />
         <b style={{ top: h / 2 - 21 }}>{name}</b>
